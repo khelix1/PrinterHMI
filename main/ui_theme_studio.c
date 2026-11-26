@@ -1,3 +1,4 @@
+#include "ui_value_update.h"
 #include "ui_button_press.h"
 /* STUDIO Dark: independently authored opaque studio-console styles.
  * Shared UI/data contracts are reused; no other theme recipe is invoked. */
@@ -24,7 +25,7 @@ static void font(lv_obj_t *obj, const lv_font_t *face)
 }
 static void color(lv_obj_t *obj, lv_color_t ink)
 {
-    if (obj) lv_obj_set_style_text_color(obj, ink, 0);
+    if (obj) ui_value_set_color(obj, ink, 0);
 }
 static void button(lv_obj_t *obj, lv_color_t bg, lv_color_t edge)
 {

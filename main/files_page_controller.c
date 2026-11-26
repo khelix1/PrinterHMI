@@ -37,7 +37,8 @@ typedef enum {
 
 static printer_file_entry_t *s_entries;
 static size_t s_entry_count;
-static bool s_index_ready;
+static bool s_index_ready, s_index_sd_available;
+static lv_obj_t *s_index_page;
 static uint32_t s_files_generation;
 static char s_folder[PRINTER_FILES_MAX_PATH];
 static char s_search[64];
@@ -126,11 +127,11 @@ static void reconcile_folder(void)
     }
 }
 
-static void render_entries(void)
+static void render_entries_impl(bool clear_rows)
 {
-    /* Search/sort must not replace an in-flight/error state with cached rows. */
-    if (!s_index_ready || s_files_generation != moonraker_config_generation()) return;
-    ui_files_clear_rows();
+    if (!s_index_ready || s_index_page != ui_files_get_popup() ||
+        s_files_generation != moonraker_config_generation()) return;
+    if (clear_rows) ui_files_clear_rows();
     ui_files_set_breadcrumb(s_folder);
     ui_files_set_search_text(s_search);
     ui_files_set_sort_text(
@@ -212,6 +213,11 @@ static void render_entries(void)
     }
 }
 
+static void render_entries(void)
+{
+    render_entries_impl(true);
+}
+
 void files_page_controller_set_search(const char *query)
 {
     const char *start = query ? query : "";
@@ -254,20 +260,6 @@ void files_page_controller_up_folder(void)
     render_entries();
 }
 
-static bool ensure_entries(void)
-{
-    if (s_entries) return true;
-    s_entries = heap_caps_calloc(
-        FILES_PAGE_ENTRY_CAPACITY,
-        sizeof(*s_entries),
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_entries) {
-        s_entries = calloc(FILES_PAGE_ENTRY_CAPACITY, sizeof(*s_entries));
-    }
-    return s_entries != NULL;
-}
-
-
 typedef struct {
     char host[MOONRAKER_CONFIG_HOST_LENGTH];
     char api_key[MOONRAKER_CONFIG_API_KEY_LENGTH];
@@ -276,8 +268,10 @@ typedef struct {
     uint32_t request;
     bool sd_available;
     lv_obj_t *page;
-    char *body;
+    printer_file_entry_t *entries;
+    int entry_count;
     bool fetched;
+    bool out_of_memory;
     int http_code;
     esp_err_t error;
 } files_load_job_t;
@@ -291,28 +285,53 @@ static uint32_t s_load_request;
 static void files_load_free(files_load_job_t *job)
 {
     if (!job) return;
-    heap_caps_free(job->body);
+    heap_caps_free(job->entries);
     heap_caps_free(job);
+}
+
+/* Moonraker's enumeration order is separate from the UI sort order. */
+static int compare_index_entry(const void *left, const void *right)
+{
+    const printer_file_entry_t *a = left, *b = right;
+    int path = strcmp(a->path, b->path);
+    if (path) return path;
+    if (a->modified != b->modified) return a->modified < b->modified ? -1 : 1;
+    return a->size < b->size ? -1 : a->size > b->size;
 }
 
 static void files_load_worker(void *argument)
 {
     files_load_job_t *job = argument;
-    job->body = heap_caps_malloc(FILES_PAGE_LIST_CAPACITY,
-                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!job->body) job->body = heap_caps_malloc(FILES_PAGE_LIST_CAPACITY,
-                                               MALLOC_CAP_8BIT);
+    char *body = heap_caps_malloc(FILES_PAGE_LIST_CAPACITY,
+                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!body) body = heap_caps_malloc(FILES_PAGE_LIST_CAPACITY, MALLOC_CAP_8BIT);
+    job->out_of_memory = !body;
     job->error = ESP_FAIL;
-    if (job->body) {
+    if (body) {
         for (int attempt = 0; attempt < 3 && !job->fetched; ++attempt) {
             if (job->generation != moonraker_config_generation() ||
                 job->request != __atomic_load_n(&s_load_request, __ATOMIC_RELAXED)) break;
-            memset(job->body, 0, FILES_PAGE_LIST_CAPACITY);
+            memset(body, 0, FILES_PAGE_LIST_CAPACITY);
             job->fetched = moonraker_fetch_file_list(
-                job->host, job->port, job->api_key, job->body,
+                job->host, job->port, job->api_key, body,
                 FILES_PAGE_LIST_CAPACITY, &job->http_code, &job->error);
             if (!job->fetched && attempt < 2) vTaskDelay(pdMS_TO_TICKS(180));
         }
+        if (job->fetched && job->generation == moonraker_config_generation() &&
+            job->request == __atomic_load_n(&s_load_request, __ATOMIC_RELAXED)) {
+            job->entries = heap_caps_calloc(FILES_PAGE_ENTRY_CAPACITY, sizeof(*job->entries),
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!job->entries)
+                job->entries = heap_caps_calloc(FILES_PAGE_ENTRY_CAPACITY, sizeof(*job->entries),
+                                                MALLOC_CAP_8BIT);
+            job->out_of_memory = !job->entries;
+            if (job->entries) {
+                job->entry_count = printer_files_parse_entries(body, job->entries, FILES_PAGE_ENTRY_CAPACITY);
+                if (job->entry_count > 1)
+                    qsort(job->entries, (size_t)job->entry_count, sizeof(*job->entries), compare_index_entry);
+            }
+        }
+        heap_caps_free(body);
     }
     /* One worker owns one result slot; LVGL consumes before launching another. */
     (void)xQueueSend(s_load_results, &job, portMAX_DELAY);
@@ -342,38 +361,95 @@ static bool files_load_launch(files_load_job_t *job)
     return true;
 }
 
+static bool current_index_visible(void)
+{
+    return s_index_ready && s_index_page && s_index_page == ui_files_get_popup() &&
+        s_files_generation == moonraker_config_generation();
+}
+
+static void files_load_status(const char *message, bool loading)
+{
+    if (current_index_visible()) {
+        ui_files_set_refresh_notice(loading ? "Refreshing" : "Refresh failed - showing last list");
+    } else {
+        ui_files_set_status(message);
+    }
+}
+
+static bool file_index_matches(const files_load_job_t *job)
+{
+    if (!current_index_visible() || s_index_sd_available != job->sd_available ||
+        s_entry_count != (size_t)job->entry_count) return false;
+    for (size_t i = 0; i < s_entry_count; ++i) {
+        const printer_file_entry_t *left = &s_entries[i], *right = &job->entries[i];
+        if (strcmp(left->path, right->path) || left->size != right->size ||
+            left->modified != right->modified) return false;
+    }
+    return true;
+}
+
+static void files_drop_index(void)
+{
+    s_index_ready = false;
+    s_index_page = NULL;
+    s_entry_count = 0;
+    heap_caps_free(s_entries);
+    s_entries = NULL;
+    files_row_preview_suspend();
+}
+
+static void files_page_closed(void)
+{
+    (void)__atomic_add_fetch(&s_load_request, 1, __ATOMIC_RELAXED);
+    files_load_free(s_pending_load);
+    s_pending_load = NULL;
+    files_drop_index();
+}
+
 static void files_load_publish(files_load_job_t *job)
 {
+    if (job->out_of_memory) {
+        files_load_status("Not enough memory to load files. Tap Refresh to try again.", false);
+        return;
+    }
     if (!job->fetched) {
         const char *message;
         if (job->http_code == 401 || job->http_code == 403)
             message = "Access denied. Check the printer profile credentials, then tap Refresh.";
-        else if (!job->body)
-            message = "Not enough memory to load files. Tap Refresh to try again.";
         else if (job->http_code <= 0)
             message = "The file list request did not complete. Check the printer connection, then tap Refresh.";
         else
             message = "The printer did not provide a file list. Tap Refresh to try again.";
-        ui_files_set_status(message);
+        files_load_status(message, false);
         return;
     }
-    memset(s_entries, 0,
-           FILES_PAGE_ENTRY_CAPACITY * sizeof(*s_entries));
-    int count = printer_files_parse_entries(
-        job->body,
-        s_entries,
-        FILES_PAGE_ENTRY_CAPACITY);
-    if (count < 0) {
-        ui_files_set_status("Invalid file list received. Refresh to retry.");
+    if (!job->entries || job->entry_count < 0) {
+        files_load_status("Invalid file list received. Refresh to retry.", false);
         return;
     }
-    s_entry_count = count > 0 ? (size_t)count : 0;
+    ui_files_set_refresh_notice("");
+    if (file_index_matches(job)) return;
+    const bool preserve_view = current_index_visible();
+    int32_t scroll_y = preserve_view ? ui_files_list_scroll_y() : 0;
+    char previous_folder[sizeof(s_folder)];
+    memcpy(previous_folder, s_folder, sizeof(previous_folder));
+
+    /* Detach old row images before replacing preview slot ownership. */
+    ui_files_clear_rows();
+    heap_caps_free(s_entries);
+    s_entries = job->entries;
+    job->entries = NULL; /* The UI now owns the published index. */
+    s_entry_count = (size_t)job->entry_count;
     reconcile_folder();
     files_row_preview_begin(job->host, job->port, job->api_key,
                             job->sd_available, s_entries, s_entry_count,
                             files_page_controller_preview_ready);
     s_index_ready = true;
-    render_entries();
+    s_index_page = job->page;
+    s_index_sd_available = job->sd_available;
+    render_entries_impl(false);
+    if (preserve_view && (!strcmp(previous_folder, s_folder) || s_search[0]))
+        ui_files_restore_list_scroll(scroll_y);
 }
 
 static void files_load_poll(lv_timer_t *timer)
@@ -393,10 +469,10 @@ static void files_load_poll(lv_timer_t *timer)
         job = s_pending_load;
         s_pending_load = NULL;
         if (job->generation != moonraker_config_generation() ||
-            job->page != ui_files_get_popup() || !job->page) files_load_free(job);
+            job->request != s_load_request || job->page != ui_files_get_popup() || !job->page) files_load_free(job);
         else if (!files_load_launch(job)) {
             files_load_free(job);
-            ui_files_set_status("Could not start loading files. Tap Refresh to try again.");
+            files_load_status("Could not start loading files. Tap Refresh to try again.", false);
         }
     }
     if (!s_load_busy && !s_pending_load) {
@@ -409,10 +485,15 @@ void files_page_controller_reload(
     bool wifi_connected, bool moonraker_connected, bool sd_available,
     const char *host, int port, const char *api_key)
 {
+    lv_obj_t *page = ui_files_get_popup();
+    if (!page) return;
+    if (!current_index_visible()) {
+        ui_files_clear_rows();
+        files_drop_index();
+        ui_files_set_refresh_notice("");
+    }
     (void)__atomic_add_fetch(&s_load_request, 1, __ATOMIC_RELAXED);
-    s_index_ready = false;
-    s_entry_count = 0;
-    ui_files_clear_rows();
+    ui_files_set_close_callback(files_page_closed);
     const uint32_t generation = moonraker_config_generation();
     if (s_files_generation != generation) {
         s_files_generation = generation;
@@ -423,28 +504,24 @@ void files_page_controller_reload(
     files_load_free(s_pending_load);
     s_pending_load = NULL;
     if (!wifi_connected) {
-        ui_files_set_status("Wi-Fi offline. Connect the tablet to Wi-Fi, then tap Refresh.");
+        files_load_status("Wi-Fi offline. Connect the tablet to Wi-Fi, then tap Refresh.", false);
         return;
     }
     if (!moonraker_connected) {
-        ui_files_set_status("Printer offline. Check the active printer, then tap Refresh.");
+        files_load_status("Printer offline. Check the active printer, then tap Refresh.", false);
         return;
     }
     if (!host || !host[0]) {
-        ui_files_set_status("Printer host is not configured. Set the address in Printers, then tap Refresh.");
+        files_load_status("Printer host is not configured. Set the address in Printers, then tap Refresh.", false);
         return;
     }
     ui_files_set_browser_callbacks(files_page_controller_set_search,
         files_page_controller_cycle_sort, files_page_controller_open_folder,
         files_page_controller_up_folder);
-    if (!ensure_entries()) {
-        ui_files_set_status("Not enough memory to open the file list. Tap Refresh to try again.");
-        return;
-    }
     files_load_job_t *job = heap_caps_calloc(1, sizeof(*job),
                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!job) {
-        ui_files_set_status("Not enough memory to load files. Tap Refresh to try again.");
+        files_load_status("Not enough memory to load files. Tap Refresh to try again.", false);
         return;
     }
     snprintf(job->host, sizeof(job->host), "%s", host);
@@ -452,13 +529,13 @@ void files_page_controller_reload(
     job->port = port;
     job->generation = generation;
     job->request = s_load_request;
-    job->page = ui_files_get_popup();
+    job->page = page;
     job->sd_available = sd_available;
-    ui_files_set_status("Loading files...");
+    files_load_status("Loading files...", true);
     if (s_load_busy) s_pending_load = job;
     else if (!files_load_launch(job)) {
         files_load_free(job);
-        ui_files_set_status("Could not start loading files. Tap Refresh to try again.");
+        files_load_status("Could not start loading files. Tap Refresh to try again.", false);
     }
 }
 
@@ -477,11 +554,10 @@ void files_page_controller_process_live_notification(void)
         return;
     }
 
-    if (!ui_files_can_refresh_rows()) {
+    if (s_load_busy || s_pending_load || !ui_files_can_refresh_rows()) {
         /*
-         * Preserve modal confirmation/details. Embedded previews can refresh.
-         * The pending notification is
-         * consumed by a later refresh cycle after the popup closes.
+         * Coalesce server changes while a load is in flight, or while a
+         * modal or touch owns the list. The notification remains pending.
          */
         return;
     }

@@ -308,15 +308,37 @@ static void fullscreen_preview_worker(void *arg)
                     job.host, job.port, job.api_key, encoded_thumbnail, &png, &png_size);
             }
 
+            /* A close during the download should not trigger a large decode. */
+            if (fetched) {
+                if (!bsp_display_lock(1000)) {
+                    heap_caps_free(png);
+                    break;
+                }
+                current = fullscreen_job_is_current(&job);
+                bsp_display_unlock();
+                if (!current) {
+                    heap_caps_free(png);
+                    break;
+                }
+            }
+
             /* Only the open lightbox gets a full-size canvas. List/cache slots
              * retain their small sources; never fall back to internal RAM here. */
             uint16_t *pixels = fetched ? heap_caps_malloc(
                 FULLSCREEN_WIDTH * FULLSCREEN_HEIGHT * sizeof(uint16_t),
                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
             bool rendered = false;
+            bool use_legacy_decoder = pixels != NULL;
+#if LV_USE_LODEPNG
+            if (pixels && thumbnail_render_is_png(png, png_size)) {
+                use_legacy_decoder = false;
+                rendered = thumbnail_render_png_rgb565_fit(png, png_size, pixels,
+                    FULLSCREEN_WIDTH, FULLSCREEN_HEIGHT);
+            }
+#endif
             if (bsp_display_lock(2500)) {
                 current = fullscreen_job_is_current(&job);
-                if (current && pixels) {
+                if (current && use_legacy_decoder) {
                     lv_image_dsc_t raw_png;
                     memset(&raw_png, 0, sizeof(raw_png));
     #if defined(LV_IMAGE_HEADER_MAGIC)
@@ -339,6 +361,8 @@ static void fullscreen_preview_worker(void *arg)
                                             "PREVIEW UNAVAILABLE - TAP TO CLOSE");
                 }
                 bsp_display_unlock();
+            } else {
+                rendered = false;
             }
             heap_caps_free(pixels);
             heap_caps_free(png);

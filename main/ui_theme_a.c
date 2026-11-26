@@ -1,3 +1,4 @@
+#include "ui_value_update.h"
 #include "ui_button_press.h"
 /*
  * Theme A: Foundry
@@ -60,7 +61,7 @@ static void ui_apply_button_base(lv_obj_t *obj,
 static void ui_apply_label_color(lv_obj_t *obj, lv_color_t color)
 {
     if (!obj) return;
-    lv_obj_set_style_text_color(obj, color, 0);
+    ui_value_set_color(obj, color, 0);
 }
 
 static void ui_apply_text_font(lv_obj_t *obj, const lv_font_t *font)

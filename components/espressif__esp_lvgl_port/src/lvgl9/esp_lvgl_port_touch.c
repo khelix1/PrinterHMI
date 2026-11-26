@@ -9,6 +9,7 @@
 #include "esp_check.h"
 #include "esp_lcd_touch.h"
 #include "esp_lvgl_port.h"
+#include "esp_lvgl_port_priv.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
@@ -32,6 +33,7 @@ void printerhmi_bed_mesh_multitouch_update(
 typedef struct {
     esp_lcd_touch_handle_t  handle;     /* LCD touch IO handle */
     lv_indev_t              *indev;     /* LVGL input device driver */
+    uint32_t last_read;                 /* LVGL tick when most recently sampled */
     struct {
         float x;
         float y;
@@ -86,6 +88,7 @@ lv_indev_t *lvgl_port_add_touch(const lvgl_port_touch_cfg_t *touch_cfg)
     lv_indev_set_disp(indev, touch_cfg->disp);
     lv_indev_set_driver_data(indev, touch_ctx);
     touch_ctx->indev = indev;
+    touch_ctx->last_read = lv_tick_get();
     lvgl_port_unlock();
 
 err:
@@ -120,6 +123,25 @@ esp_err_t lvgl_port_remove_touch(lv_indev_t *touch)
     return ESP_OK;
 }
 
+void lvgl_port_touch_poll_if_due(lv_indev_t *indev)
+{
+    if (lv_indev_get_mode(indev) != LV_INDEV_MODE_TIMER ||
+        lv_indev_get_read_cb(indev) != lvgl_port_touchpad_read) {
+        return;
+    }
+    lvgl_port_touch_ctx_t *touch_ctx = lv_indev_get_driver_data(indev);
+    lv_timer_t *timer = lv_indev_get_read_timer(indev);
+    if (!timer || lv_timer_get_paused(timer) ||
+        lv_tick_elaps(touch_ctx->last_read) < LV_DEF_REFR_PERIOD) {
+        return;
+    }
+
+    /* Advance the same timer before reading so the timer handler cannot
+     * immediately sample the controller a second time. */
+    lv_timer_reset(timer);
+    lv_indev_read(indev);
+}
+
 /*******************************************************************************
 * Private functions
 *******************************************************************************/
@@ -131,6 +153,7 @@ static void lvgl_port_touchpad_read(lv_indev_t *indev_drv, lv_indev_data_t *data
     assert(touch_ctx);
     assert(touch_ctx->handle);
 
+    touch_ctx->last_read = lv_tick_get();
     uint8_t touch_cnt = 0;
     esp_lcd_touch_point_data_t touch_data[CONFIG_ESP_LCD_TOUCH_MAX_POINTS] = {0};
 

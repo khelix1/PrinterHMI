@@ -45,7 +45,7 @@ static void publish(void) {
   for (int i = 0; i < MOONRAKER_CONFIG_MAX_PROFILES; i++)
     if (moonraker_config_profile(i)->configured)
       printer_profile_health_set_live_state(i, true, states[i].moonraker_ok,
-                                            states[i].printer_state);
+                                            states[i].printer_state, states[i].printer_file);
   uint32_t generation = moonraker_config_generation();
   if (owner != generation) {
     owner = generation;

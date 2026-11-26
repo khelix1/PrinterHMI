@@ -6,6 +6,7 @@
 #include "ui_widgets.h"
 #include "ui_text_fit.h"
 #include "ui_studio_layout.h"
+#include "ui_value_update.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -394,7 +395,7 @@ void ui_machine_status_set_filament(
         state->discovered &&
         state->total_count > 0 &&
         !moonraker_online) {
-        lv_label_set_text(
+        ui_value_set_text(
             ctx->filament,
             ui_text("OFFLINE"));
         ui_apply_label_error(
@@ -470,7 +471,7 @@ void ui_machine_status_set_filament(
             break;
     }
 
-    lv_label_set_text(ctx->filament, text);
+    ui_value_set_text(ctx->filament, text);
 }
 
 
@@ -485,17 +486,14 @@ void ui_machine_status_set_connection(
 
     if (!ctx || !ctx->live) return;
 
-    lv_label_set_text(
+    ui_value_set_text(
         ctx->live,
         online
             ? ui_text(LV_SYMBOL_OK " LIVE")
             : ui_text(LV_SYMBOL_CLOSE " OFFLINE"));
 
-    if (online) {
-        ui_apply_label_success(ctx->live);
-    } else {
-        ui_apply_label_error(ctx->live);
-    }
+    if (online) ui_apply_label_success(ctx->live);
+    else ui_apply_label_error(ctx->live);
 }
 
 
@@ -555,11 +553,11 @@ void ui_machine_status_set(
         ui_value_set_text(ctx->nozzle, nozzle ? nozzle : UI_TEMPERATURE_PAIR_UNKNOWN);
         ui_value_set_text(ctx->bed, bed ? bed : UI_TEMPERATURE_PAIR_UNKNOWN);
     }
-    lv_label_set_text(ctx->air, chamber ? chamber : ui_text("-- C"));
-    lv_label_set_text(ctx->humidity, humidity ? humidity : "-- %RH");
-    lv_label_set_text(ctx->speed, speed ? speed : "100%");
-    lv_label_set_text(ctx->flow, flow ? flow : "100%");
-    lv_label_set_text(ctx->fan, fan ? fan : "--%");
+    ui_value_set_text(ctx->air, chamber ? chamber : ui_text("-- C"));
+    ui_value_set_text(ctx->humidity, humidity ? humidity : "-- %RH");
+    ui_value_set_text(ctx->speed, speed ? speed : "100%");
+    ui_value_set_text(ctx->flow, flow ? flow : "100%");
+    ui_value_set_text(ctx->fan, fan ? fan : "--%");
     if (ctx->studio) {
         ui_text_fit_single_line(ctx->speed,UI_FONT_BODY_LARGE);
         ui_text_fit_single_line(ctx->flow,UI_FONT_BODY_LARGE);

@@ -24,6 +24,7 @@ fixture = r'''
 #include <stdlib.h>
 #include <string.h>
 #include "cJSON.h"
+#include "printer_preview_identity.h"
 #define MOONRAKER_CONFIG_MAX_PROFILES 4
 #define MOONRAKER_CONFIG_HOST_LENGTH 128
 #define PROFILE_PREVIEW_CONFIRM_RETRY_US 3000000LL
@@ -33,6 +34,7 @@ fixture = r'''
 #define PROFILE_PREVIEW_STATUS_AGE_US 2500000LL
 #define PROFILE_PREVIEW_WIDTH 286
 #define PROFILE_PREVIEW_HEIGHT 215
+#define LV_USE_LODEPNG 1
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define ESP_FAIL -1
@@ -57,7 +59,8 @@ static bool ws_connected,reply_ok=true,change_generation,health_known=true;
 static unsigned requests,reports,metadata_requests;
 static bool online[4];
 static char states[4][32];
-static const char *reply_state="printing";
+static const char *reply_state="printing", *reply_file="job.gcode";
+static char job_files[4][160];
 static const char *klippy="ready";
 static bool moonraker_live_websocket_running(void){return true;}
 static bool moonraker_live_websocket_connected(void){return ws_connected;}
@@ -85,33 +88,60 @@ static bool moonraker_fetch_print_stats(const char*h,int port,const char*k,char*
  if(!reply_ok){*code=0;*err=ESP_FAIL;return false;}
  *code=200;
  if(incomplete_reply){snprintf(out,n,"{}");return true;}
- snprintf(out,n,"{\"result\":{\"status\":{\"webhooks\":{\"state\":\"%s\"},\"print_stats\":{\"state\":\"%s\",\"filename\":\"job.gcode\"}}}}",klippy,sweep && index_to_poll != 1 ? "standby" : reply_state);
+ snprintf(out,n,"{\"result\":{\"status\":{\"webhooks\":{\"state\":\"%s\"},\"print_stats\":{\"state\":\"%s\",\"filename\":\"%s\"}}}}",klippy,sweep && index_to_poll != 1 ? "standby" : reply_state,reply_file);
  return true;
 }
-static void printer_profile_health_report_live_state(int i,bool up,const char*s){
+static bool printer_profile_health_report_live_state(int i,uint32_t rev,bool up,const char*s,const char*file){
+ assert(rev==revisions[i]);
+ bool changed=(file&&file[0]) ? !printer_preview_same_file(job_files[i],file) : job_files[i][0]!=0;
+ snprintf(job_files[i],sizeof(job_files[i]),"%s",up&&file?file:"");
  reports++;online[i]=up;snprintf(states[i],sizeof(states[i]),"%s",up&&s?s:"");
+ return up&&changed;
 }
 static bool printer_profile_health_get(int i,bool*known){if(known)*known=health_known;return online[i];}
-static void printer_profile_health_set_live_state(int i,bool known,bool up,const char*s){assert(known);printer_profile_health_report_live_state(i,up,s);}
+static void printer_profile_health_set_live_state(int i,bool known,bool up,const char*s,const char*file){
+ assert(known);printer_profile_health_report_live_state(i,revisions[i],up,s,file);
+}
 static void printer_profile_health_set_verifying(int i){online[i]=false;states[i][0]=0;}
 static cJSON *moonraker_http_objects_parse(const char*text,size_t n,size_t max,const cJSON**status){
  assert(n<=max);cJSON*root=cJSON_Parse(text);*status=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root,"result"),"status");return root;
 }
-static bool printer_preview_cache_matches(int i,const char*f){(void)i;(void)f;return false;}
+static bool preview_available,display_locked,change_during_decode;
+static unsigned decodes,installs,stores;
+static bool printer_preview_cache_matches(int i,const char*f){(void)i;(void)f;assert(display_locked);return false;}
 static void thumbnail_manager_url_encode(const char*s,char*out,size_t n){strlcpy(out,s,n);}
 static void *heap_caps_calloc(size_t n,size_t s,unsigned caps){(void)caps;return calloc(n,s);}
+static void *heap_caps_malloc(size_t n,unsigned caps){(void)caps;return malloc(n);}
 static void heap_caps_free(void*p){free(p);}
 static bool moonraker_fetch_file_metadata(const char*h,int p,const char*k,const char*f,char*out,size_t n,int*c,esp_err_t*e){
- (void)h;(void)p;(void)f;(void)out;(void)n;(void)c;(void)e;assert(!strcmp(k,profiles[1].api_key));requests_before_metadata=requests;metadata_requests++;return false;
+ (void)h;(void)p;(void)f;(void)out;(void)n;(void)c;(void)e;
+ assert(!display_locked&&!strcmp(k,profiles[1].api_key));requests_before_metadata=requests;metadata_requests++;return preview_available;
 }
-static bool moonraker_find_thumbnail_path(const char*m,const char*f,char*out,size_t n){(void)m;(void)f;(void)out;(void)n;return false;}
-static bool moonraker_fetch_thumbnail_encoded_with_api_key(const char*h,int p,const char*k,const char*f,uint8_t**png,size_t*n){(void)h;(void)p;(void)f;(void)png;(void)n;assert(!strcmp(k,profiles[index_to_poll].api_key));return false;}
-static bool bsp_display_lock(unsigned t){(void)t;return true;}
-static void bsp_display_unlock(void){}
+static bool moonraker_find_thumbnail_path(const char*m,const char*f,char*out,size_t n){
+ (void)m;(void)f;snprintf(out,n,"row.png");return preview_available;
+}
+static bool moonraker_fetch_thumbnail_encoded_with_api_key(const char*h,int p,const char*k,const char*f,uint8_t**png,size_t*n){
+ (void)h;(void)p;assert(!display_locked&&!strcmp(f,"row.png")&&!strcmp(k,profiles[1].api_key));
+ *n=8;*png=calloc(1,*n);assert(*png);return true;
+}
+static bool bsp_display_lock(unsigned t){assert(t==20||t==1000);assert(!display_locked);return (display_locked=true);}
+static void bsp_display_unlock(void){assert(display_locked);display_locked=false;}
+static bool thumbnail_render_is_png(const uint8_t *png,size_t n){return png&&n==8;}
+static bool thumbnail_render_png_rgb565_aspect(const uint8_t *png,size_t n,uint16_t *out,int w,int h,int *ow,int *oh){
+ assert(!display_locked&&png&&n==8&&w==286&&h==215);decodes++;
+ if(change_during_decode)generation++;
+ *ow=2;*oh=1;out[0]=0xabcd;return true;
+}
+static bool printer_preview_cache_take_pixels(int i,const char*h,int p,const char*f,uint16_t**pixels,int w,int ht){
+ assert(display_locked&&i==1&&!strcmp(h,"online.local")&&p==7126&&!strcmp(f,"job.gcode"));
+ assert(pixels&&(*pixels)[0]==0xabcd&&w==2&&ht==1);installs++;free(*pixels);*pixels=NULL;return true;
+}
 static bool printer_preview_cache_publish_png(int i,const char*h,int p,const char*f,uint8_t*png,size_t n,int w,int ht){
- (void)i;(void)h;(void)p;(void)f;(void)png;(void)n;(void)w;(void)ht;return false;
+ (void)i;(void)h;(void)p;(void)f;(void)png;(void)n;(void)w;(void)ht;assert(!"PNG must not use legacy decoder");return false;
 }
-static void printer_preview_store_store_png(int i,const char*h,int p,const char*f,uint8_t*png,size_t n){(void)i;(void)h;(void)p;(void)f;(void)png;(void)n;}
+static void printer_preview_store_store_png(int i,const char*h,int p,const char*f,uint8_t*png,size_t n,uint32_t connection_revision){
+ assert(connection_revision==revisions[i]&&!display_locked&&i==1&&!strcmp(h,"online.local")&&p==7126&&!strcmp(f,"job.gcode")&&png&&n==8);stores++;
+}
 '''
 tests = r'''
 int main(void){
@@ -179,6 +209,20 @@ int main(void){
  unsigned images=metadata_requests;
  printer_profile_preview_worker_poll_cycle();
  assert(requests==before+1&&reports==old+1&&metadata_requests==images+1);
+ preview_available=true;now+=PROFILE_PREVIEW_IMAGE_RETRY_US+1;
+ printer_profile_preview_worker_poll_cycle();
+ assert(decodes==1&&installs==1&&stores==1);
+ change_during_decode=true;now+=PROFILE_PREVIEW_IMAGE_RETRY_US+1;
+ printer_profile_preview_worker_poll_cycle();
+ assert(decodes==2&&installs==1&&stores==1&&!display_locked);
+ change_during_decode=false;
+ reply_file="second/job.gcode";
+ preview_available=false;unsigned old_metadata=metadata_requests;
+ printer_profile_preview_worker_poll_cycle();
+ assert(metadata_requests==old_metadata+1&&!strcmp(job_files[1],"second/job.gcode"));
+ reply_file="No file";old_metadata=metadata_requests;
+ printer_profile_preview_worker_poll_cycle();
+ assert(metadata_requests==old_metadata);
  puts("PASS: per-profile credentials, inactive-edit response fences, new-endpoint retry and offline-active sibling polling with normal preview behavior");
 }
 '''
@@ -195,7 +239,7 @@ with tempfile.TemporaryDirectory(prefix="inactive-profile-") as directory:
     exe = tmp/"test"
     subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g",
                     "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-fno-pie", "-no-pie", "-I", str(args.cjson_dir), str(src),
+                    "-fno-pie", "-no-pie", "-I", str(args.cjson_dir), "-I", str(root/"main"), str(src),
                     str(args.cjson_dir/"cJSON.c"), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True,
                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

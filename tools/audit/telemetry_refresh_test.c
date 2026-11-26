@@ -75,7 +75,7 @@ int main(void)
     }
 
     telemetry_history_reset();
-    moonraker_state_t state={.live_data_ok=true,.nozzle_temp=205,.nozzle_target=205,.bed_temp=60,.bed_target=60,.air_temp=30,.humidity=45};
+    moonraker_state_t state={.moonraker_ok=true,.live_data_ok=true,.nozzle_temp=205,.nozzle_target=205,.bed_temp=60,.bed_target=60,.air_temp=30,.humidity=45};
     assert(telemetry_history_sample(&state,1000000));
     for(int i=0;i<9;i++)assert(!telemetry_history_sample(&state,1100000+i*100000));
     assert(telemetry_history_sample(&state,2000000));
@@ -83,6 +83,9 @@ int main(void)
     for(int i=0;i<310;i++)assert(telemetry_history_sample(&state,5000000LL+i*2000000LL));
     assert(telemetry_history_count()==300);
     telemetry_sample_t last;assert(telemetry_history_get(299,&last));assert(last.time_us==623000000LL && last.nozzle_temp==205);
+    state.moonraker_ok=false; /* A stale live flag cannot create an online sample. */
+    assert(!telemetry_history_sample(&state,700000000LL));
+    assert(telemetry_history_count()==300);
     telemetry_history_reset();assert(!telemetry_history_count());
     lv_obj_delete(parent);
     lv_display_delete(d);lv_deinit();

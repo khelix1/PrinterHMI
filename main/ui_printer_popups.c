@@ -22,7 +22,10 @@
 #include <string.h>
 
 static lv_obj_t *s_cancel_confirm_popup = NULL;
-static lv_obj_t *s_cancel_status;
+static lv_obj_t *s_cancel_status, *s_cancel_action;
+static lv_obj_t *s_object_confirm_action;
+static lv_timer_t *s_print_review_timer;
+static bool s_cancel_blocked, s_object_blocked;
 static ui_printer_popups_send_gcode_cb_t s_cancel_send;
 static uint32_t s_cancel_owner, s_cancel_epoch, s_cancel_job;
 static bool s_cancel_dispatching, s_cancel_pending;
@@ -39,9 +42,13 @@ static int s_selected_object_index = -1;
 static uint32_t s_object_owner, s_object_epoch, s_object_job;
 static ui_printer_popups_send_gcode_cb_t s_object_send;
 static lv_obj_t *s_object_status;
-static bool s_object_dispatching, s_object_pending;
-static uint32_t s_object_sent_owner, s_object_sent_at, s_object_sent_job;
-static char s_object_sent_name[MOONRAKER_EXCLUDE_NAME_MAX];
+static bool s_object_dispatching;
+static uint32_t s_object_sent_owner, s_object_sent_job;
+static struct {
+    uint32_t sent_at;
+    char name[MOONRAKER_EXCLUDE_NAME_MAX];
+} s_object_requests[MOONRAKER_EXCLUDE_MAX_OBJECTS];
+#define PRINT_REVIEW_RETRY_MS 5000u
 static char s_confirm_object[MOONRAKER_EXCLUDE_NAME_MAX];
 static lv_obj_t *control_layout(lv_obj_t *popup, const char *title);
 static lv_obj_t *control_footer(lv_obj_t *popup);
@@ -95,10 +102,107 @@ static const char *s_custom_temp_command_prefix = NULL;
 static int s_custom_temp_max = 0;
 static int s_custom_temp_initial = 0;
 
+static bool real_review_click(lv_event_t *event, lv_obj_t *action)
+{
+    return action && (!event || (lv_event_get_code(event) == LV_EVENT_CLICKED &&
+        lv_event_get_target_obj(event) == action && lv_event_get_current_target_obj(event) == action &&
+        !lv_obj_has_state(action, LV_STATE_DISABLED)));
+}
+
+static const char *print_review_reason(const moonraker_state_t *state, uint32_t owner, uint32_t job)
+{
+    if (owner != moonraker_config_generation()) return "Printer changed. Back out and reopen this control.";
+    const char *reason = printer_connection_reason(state);
+    if (reason[0]) return reason;
+    if (state->print_job_revision != job) return "Print changed. Back out and reopen this control.";
+    if (strcmp(state->printer_state, "printing") && strcmp(state->printer_state, "paused"))
+        return "No active print. Back out and check the printer.";
+    return "";
+}
+
+static bool cancel_request_pending(void)
+{
+    return s_cancel_pending && s_cancel_sent_owner == s_cancel_owner &&
+        s_cancel_sent_job == s_cancel_job && lv_tick_elaps(s_cancel_sent_at) < PRINT_REVIEW_RETRY_MS;
+}
+
+/* Return a free slot, or -1 when this exact request is still pending. Do not
+ * evict a pending request for another object just because a new one was sent. */
+static int object_request_slot(uint32_t owner, uint32_t job, const char *name)
+{
+    if (owner != s_object_sent_owner || job != s_object_sent_job) return 0;
+    int free_slot = -1;
+    for (size_t i = 0; i < MOONRAKER_EXCLUDE_MAX_OBJECTS; ++i) {
+        if (!s_object_requests[i].name[0] ||
+            lv_tick_elaps(s_object_requests[i].sent_at) >= PRINT_REVIEW_RETRY_MS) {
+            if (free_slot < 0) free_slot = (int)i;
+        } else if (!strcmp(s_object_requests[i].name, name)) return -1;
+    }
+    return free_slot;
+}
+
+static const char *object_request_reason(void)
+{
+    if (object_request_slot(s_object_owner, s_object_job, s_confirm_object) >= 0) return "";
+    return "Cancel Object request already sent, or other requests are pending. Check the printer before retrying.";
+}
+
+static void set_review_availability(lv_obj_t *action, lv_obj_t *status, bool *blocked, const char *reason)
+{
+    if (action) {
+        if (reason[0]) lv_obj_add_state(action, LV_STATE_DISABLED);
+        else lv_obj_remove_state(action, LV_STATE_DISABLED);
+    }
+    if (reason[0] || *blocked) ui_value_set_text(status, reason);
+    *blocked = reason[0] != '\0';
+}
+
+static void print_review_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    moonraker_state_t state;
+    moonraker_state_snapshot(&state);
+    if (s_cancel_confirm_popup && !s_cancel_dispatching) {
+        const char *reason = print_review_reason(&state, s_cancel_owner, s_cancel_job);
+        if (!reason[0] && cancel_request_pending()) reason = "Cancel already sent. Check the printer before retrying.";
+        if (!reason[0] && !s_control_send && !s_cancel_send) reason = "Cancel unavailable. Back out and reopen this control.";
+        set_review_availability(s_cancel_action, s_cancel_status, &s_cancel_blocked, reason);
+    }
+    if (s_object_confirm_popup && !s_object_dispatching) {
+        const char *reason = print_review_reason(&state, s_object_owner, s_object_job);
+        if (!reason[0]) reason = object_request_reason();
+        if (!reason[0] && !s_control_send && !s_object_send) reason = "Cancel Object unavailable. Close and reopen the list.";
+        set_review_availability(s_object_confirm_action, s_object_status, &s_object_blocked, reason);
+    }
+}
+
+static void print_review_opened(void)
+{
+    if (!s_print_review_timer) s_print_review_timer = lv_timer_create(print_review_tick, 250, NULL);
+    print_review_tick(NULL);
+}
+
+static void print_review_closed(void)
+{
+    if (!s_cancel_confirm_popup && !s_object_confirm_popup && s_print_review_timer) {
+        lv_timer_delete(s_print_review_timer);
+        s_print_review_timer = NULL;
+    }
+}
+
+static void review_action_deleted(lv_event_t *event)
+{
+    lv_obj_t *target = lv_event_get_target_obj(event);
+    if (target == s_cancel_action) s_cancel_action = NULL;
+    if (target == s_object_confirm_action) s_object_confirm_action = NULL;
+}
+
 static void cancel_confirm_deleted(lv_event_t *event)
 {
     if (lv_event_get_target(event) != s_cancel_confirm_popup) return;
-    s_cancel_confirm_popup = s_cancel_status = NULL;
+    s_cancel_confirm_popup = s_cancel_status = s_cancel_action = NULL;
+    s_cancel_blocked = false;
+    print_review_closed();
     s_cancel_send = NULL;
     ++s_cancel_epoch;
 }
@@ -117,28 +221,9 @@ static void cancel_feedback(const char *text)
 }
 static void confirm_cancel_cb(lv_event_t *event)
 {
-    if (!s_cancel_confirm_popup || s_cancel_dispatching) return;
-    if (event && lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-    if (s_cancel_owner != moonraker_config_generation()) {
-        cancel_feedback("Printer changed. Back out and reopen Cancel.");return;
-    }
-    moonraker_state_t state;moonraker_state_snapshot(&state);
-    const char *reason = printer_connection_reason(&state);
-    if (reason[0]) { cancel_feedback(reason);return; }
-    if (strcmp(state.printer_state,"printing") && strcmp(state.printer_state,"paused")) {
-        cancel_feedback("No active print to cancel. Back out and check the printer.");return;
-    }
-    if (state.print_job_revision != s_cancel_job) {
-        cancel_feedback("Print changed. Back out and reopen this control.");return;
-    }
-    if (s_cancel_pending && s_cancel_sent_owner == s_cancel_owner &&
-        s_cancel_sent_job == s_cancel_job &&
-        lv_tick_elaps(s_cancel_sent_at) < 5000) {
-        cancel_feedback("Cancel already sent. Check the printer before retrying.");return;
-    }
-    if (!s_control_send && !s_cancel_send) {
-        cancel_feedback("Cancel unavailable. Back out and reopen this control.");return;
-    }
+    if (!s_cancel_confirm_popup || s_cancel_dispatching || !real_review_click(event, s_cancel_action)) return;
+    print_review_tick(NULL);
+    if (s_cancel_blocked) return;
     lv_obj_t *popup = s_cancel_confirm_popup;
     uint32_t epoch = s_cancel_epoch, owner = s_cancel_owner, job = s_cancel_job;
     s_cancel_dispatching = true;
@@ -178,21 +263,23 @@ static void show_cancel_print_confirm(ui_printer_popups_send_gcode_cb_t send_cb)
     ui_apply_custom_label_style(s_cancel_status, UI_FONT_BODY, UI_WARN);
     lv_obj_set_width(s_cancel_status, LV_PCT(100));
     lv_obj_add_event_cb(s_cancel_status, cancel_status_deleted, LV_EVENT_DELETE, NULL);
-    if (s_cancel_pending && s_cancel_sent_owner == s_cancel_owner &&
-        s_cancel_sent_job == s_cancel_job && lv_tick_elaps(s_cancel_sent_at) < 5000)
-        cancel_feedback("Cancel already sent. Check the printer before retrying.");
     lv_obj_t *footer = control_footer(s_cancel_confirm_popup);
     lv_obj_t *back = ui_popup_add_action_at(footer, UI_POPUP_ACTION_CANCEL, LV_SYMBOL_LEFT " Back",
         0, 0, 150, 48, close_cancel_confirm_cb, NULL, NULL);
     lv_obj_t *cancel = ui_popup_add_action_at(footer, UI_POPUP_ACTION_DANGER, LV_SYMBOL_STOP " Stop print",
         0, 0, 150, 48, confirm_cancel_cb, NULL, NULL);
     lv_obj_set_flex_grow(back, 1); lv_obj_set_flex_grow(cancel, 1);
+    s_cancel_action = cancel;
+    lv_obj_add_event_cb(cancel, review_action_deleted, LV_EVENT_DELETE, NULL);
+    print_review_opened();
 }
 
 static void object_confirm_deleted(lv_event_t *event)
 {
     if (lv_event_get_target(event) == s_object_confirm_popup) {
-        s_object_confirm_popup = s_object_status = NULL;
+        s_object_confirm_popup = s_object_status = s_object_confirm_action = NULL;
+        s_object_blocked = false;
+        print_review_closed();
         ++s_object_epoch;
         s_confirm_object[0] = 0;
     }
@@ -250,26 +337,12 @@ static void object_feedback(const char *message)
 }
 static void confirm_cancel_object_cb(lv_event_t *event)
 {
-    if (!s_object_confirm_popup || !s_object_list_popup || s_object_dispatching) return;
-    if (event && lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-    if (s_object_owner != moonraker_config_generation()) {
-        object_feedback("Printer changed. Close and reopen the object list.");return;
-    }
-    moonraker_state_t state;moonraker_state_snapshot(&state);
-    const char *reason = printer_connection_reason(&state);
-    if (reason[0]) { object_feedback(reason);return; }
-    if (strcmp(state.printer_state,"printing") && strcmp(state.printer_state,"paused")) {
-        object_feedback("No active print. Close and check the printer.");return;
-    }
-    if (!object_name_is_safe(s_confirm_object)) return;
-    if (state.print_job_revision != s_object_job) {
-        object_feedback("Print changed. Back out and reopen this control.");return;
-    }
-    if (s_object_pending && s_object_sent_owner == s_object_owner &&
-        s_object_sent_job == s_object_job &&
-        !strcmp(s_object_sent_name,s_confirm_object) && lv_tick_elaps(s_object_sent_at) < 5000) {
-        object_feedback("Cancel Object request already sent. Check the printer before retrying.");return;
-    }
+    if (!s_object_confirm_popup || !s_object_list_popup || s_object_dispatching ||
+        !real_review_click(event, s_object_confirm_action)) return;
+    print_review_tick(NULL);
+    if (s_object_blocked || !object_name_is_safe(s_confirm_object)) return;
+    int request_slot = object_request_slot(s_object_owner, s_object_job, s_confirm_object);
+    if (request_slot < 0) return;
     /* Fresh validation must not overwrite the displayed list or its row data. */
     moonraker_exclude_state_t *live = heap_caps_calloc(1, sizeof(*live), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!live) live = calloc(1, sizeof(*live));
@@ -282,11 +355,10 @@ static void confirm_cancel_object_cb(lv_event_t *event)
         if (live->available && !live->objects[i].excluded &&
             !strcmp(live->objects[i].name,s_confirm_object)) valid = true;
     heap_caps_free(live);
-    moonraker_state_snapshot(&state);
-    if (s_object_owner != moonraker_config_generation() ||
-        state.print_job_revision != s_object_job) {
-        object_feedback("Printer or print changed. Back out and reopen this control.");return;
-    }
+    /* A fresh object list alone does not establish that the printer is
+     * still online and executing the reviewed print. */
+    print_review_tick(NULL);
+    if (s_object_blocked) return;
     if (!valid) { object_feedback("Object unavailable or already canceled. Back out and refresh the list.");return; }
     if (!s_control_send && !s_object_send) { object_feedback("Cancel Object unavailable. Close and reopen the list.");return; }
     char name[sizeof(s_confirm_object)], command[sizeof(s_confirm_object)+32];
@@ -301,8 +373,12 @@ static void confirm_cancel_object_cb(lv_event_t *event)
     else { s_object_send(command);accepted = true; }
     s_object_dispatching = false;
     if (accepted) {
-        s_object_pending = true;s_object_sent_owner = owner;s_object_sent_job = job;s_object_sent_at = lv_tick_get();
-        snprintf(s_object_sent_name,sizeof(s_object_sent_name),"%s",name);
+        if (owner != s_object_sent_owner || job != s_object_sent_job)
+            memset(s_object_requests, 0, sizeof(s_object_requests));
+        s_object_sent_owner = owner;
+        s_object_sent_job = job;
+        s_object_requests[request_slot].sent_at = lv_tick_get();
+        snprintf(s_object_requests[request_slot].name, sizeof(s_object_requests[request_slot].name), "%s", name);
     }
     if (epoch != s_object_epoch || list != s_object_list_popup || confirm != s_object_confirm_popup ||
         owner != moonraker_config_generation()) return;
@@ -339,6 +415,9 @@ static void show_object_confirm(const char *name)
     lv_obj_t *exclude = ui_popup_add_action_at(footer, UI_POPUP_ACTION_DANGER, LV_SYMBOL_STOP " Cancel Object",
         0, 0, 170, 64, confirm_cancel_object_cb, NULL, NULL);
     lv_obj_set_flex_grow(back, 1); lv_obj_set_flex_grow(exclude, 1);
+    s_object_confirm_action = exclude;
+    lv_obj_add_event_cb(exclude, review_action_deleted, LV_EVENT_DELETE, NULL);
+    print_review_opened();
 }
 
 static void object_map_bounds(
@@ -717,7 +796,7 @@ static void object_row_event_cb(lv_event_t *event)
 
 static void exclude_selected_cb(lv_event_t *event)
 {
-    (void)event;
+    if (!real_review_click(event, s_exclude_action_button) || s_object_dispatching) return;
     if (s_selected_object_index >= 0 &&
         object_name_is_safe(s_selected_object)) {
         show_object_confirm(s_selected_object);

@@ -1,4 +1,5 @@
 #include "printer_preview_cache.h"
+#include "printer_preview_identity.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -18,7 +19,7 @@ typedef struct {
     char file[160];
     char host[MOONRAKER_CONFIG_HOST_LENGTH];
     int port;
-    uint32_t revision;
+    uint32_t revision, connection_revision;
     bool ready;
     lv_image_dsc_t image;
 } preview_slot_t;
@@ -73,10 +74,10 @@ static bool endpoint_matches(
 
 
 static bool slot_matches_profile(
-    const preview_slot_t *slot,
+    int index, const preview_slot_t *slot,
     const moonraker_profile_t *profile)
 {
-    return slot &&
+    return slot && slot->connection_revision == moonraker_config_connection_revision(index) &&
            endpoint_matches(profile, slot->host, slot->port);
 }
 
@@ -149,6 +150,7 @@ static bool install_pixels(
     snprintf(slot->file, sizeof(slot->file), "%s", file);
     snprintf(slot->host, sizeof(slot->host), "%s", host);
     slot->port = port;
+    slot->connection_revision = moonraker_config_connection_revision(profile_index);
     slot->ready = true;
     slot->revision = next_revision(slot->revision);
 
@@ -225,6 +227,19 @@ bool printer_preview_cache_publish_active(
 }
 
 
+bool printer_preview_cache_take_pixels(
+    int profile_index, const char *expected_host, int expected_port,
+    const char *file, uint16_t **pixels, int width, int height)
+{
+    if (!pixels || !*pixels || !file ||
+        strlen(file) >= sizeof(((preview_slot_t *)0)->file) ||
+        !valid_dimensions(width, height)) return false;
+    if (!install_pixels(profile_index, expected_host, expected_port, file,
+            *pixels, (size_t)width * height, width, height)) return false;
+    *pixels = NULL;
+    return true;
+}
+
 bool printer_preview_cache_publish_png(
     int profile_index,
     const char *expected_host,
@@ -273,15 +288,8 @@ bool printer_preview_cache_publish_png(
         height, &packed_width, &packed_height);
 
     if (!rendered ||
-        !install_pixels(
-            profile_index,
-            expected_host,
-            expected_port,
-            file,
-            replacement,
-            (size_t)packed_width * packed_height,
-            packed_width,
-            packed_height)) {
+        !printer_preview_cache_take_pixels(profile_index, expected_host, expected_port,
+            file, &replacement, packed_width, packed_height)) {
         heap_caps_free(replacement);
         return false;
     }
@@ -303,8 +311,8 @@ bool printer_preview_cache_matches(
 
     return slot->ready &&
            slot->pixels &&
-           slot_matches_profile(slot, profile) &&
-           strcmp(slot->file, file) == 0;
+           slot_matches_profile(profile_index, slot, profile) &&
+           printer_preview_same_file(slot->file, file);
 }
 
 
@@ -325,7 +333,7 @@ const lv_image_dsc_t *printer_preview_cache_image(
 
     if (!slot->ready ||
         !slot->pixels ||
-        !slot_matches_profile(slot, profile)) {
+        !slot_matches_profile(profile_index, slot, profile)) {
         return NULL;
     }
 

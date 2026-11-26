@@ -110,6 +110,14 @@ bool thumbnail_manager_publish_download(const char *file)
     return true;
 }
 
+uint32_t thumbnail_manager_request_revision(void)
+{
+    portENTER_CRITICAL(&s_download_lock);
+    uint32_t revision = s_request_revision;
+    portEXIT_CRITICAL(&s_download_lock);
+    return revision;
+}
+
 bool thumbnail_manager_force_refresh(void)
 {
     portENTER_CRITICAL(&s_download_lock);
@@ -151,32 +159,15 @@ void thumbnail_manager_url_encode(const char *in, char *out, size_t out_sz)
     out[oi] = 0;
 }
 
-static uint64_t cache_hash_field(uint64_t hash, const char *field)
-{
-    /* Include each terminating NUL to keep adjacent fields unambiguous. */
-    do {
-        hash ^= (unsigned char)*field;
-        hash *= UINT64_C(1099511628211);
-    } while (*field++);
-    return hash;
-}
-
-static bool cache_path_for_thumbnail(const char *host, int port,
-                                     const char *file, const char *thumbnail,
+static bool cache_path_for_thumbnail(uint64_t file_key, const char *thumbnail,
                                      char *out, size_t capacity)
 {
     if (!out || !capacity) return false;
     out[0] = 0;
-    if (!host || !*host || port < 1 || port > 65535 ||
-        !file || !*file || !thumbnail || !*thumbnail) return false;
+    if (!file_key || !thumbnail || !*thumbnail) return false;
 
-    char port_text[6];
-    snprintf(port_text, sizeof(port_text), "%u", (unsigned)(uint16_t)port);
-    uint64_t hash = cache_hash_field(UINT64_C(14695981039346656037), host);
-    hash = cache_hash_field(hash, port_text);
-    hash = cache_hash_field(hash, file);
-    hash = cache_hash_field(hash, thumbnail);
-    int written = snprintf(out, capacity, "/sdcard/hmi/thumbs/v2-%016" PRIx64 ".png", hash);
+    uint64_t hash = files_preview_hash_field(file_key, thumbnail);
+    int written = snprintf(out, capacity, "/sdcard/hmi/thumbs/v3-%016" PRIx64 ".png", hash);
     if (written >= 0 && (size_t)written < capacity) return true;
     out[0] = 0;
     return false;
@@ -255,14 +246,14 @@ bool thumbnail_manager_store_cache_file(const char *path,
 
 static bool download_thumbnail(const char *host,
                                        int port, const char *api_key,
-                                       const char *selected_file,
+                                       uint64_t file_key,
                                        const char *thumb_path,
                                        bool force_refresh,
                                        bool sd_ok, uint8_t **out, size_t *out_len)
 {
     char cache_path[64];
-    bool use_cache = sd_ok && cache_path_for_thumbnail(host, port, selected_file,
-        thumb_path, cache_path, sizeof(cache_path));
+    bool use_cache = sd_ok && cache_path_for_thumbnail(file_key, thumb_path,
+        cache_path, sizeof(cache_path));
     if (use_cache && !force_refresh) {
         uint8_t *cached = NULL;
         size_t cached_len = 0;
@@ -337,10 +328,19 @@ bool thumbnail_manager_has_png(void)
     return s_thumb_png && s_thumb_png_len > 0;
 }
 
+uint8_t *thumbnail_manager_release_png(size_t *size)
+{
+    uint8_t *png = s_thumb_png;
+    if (size) *size = s_thumb_png_len;
+    s_thumb_png = NULL;
+    s_thumb_png_len = 0;
+    memset(&s_thumb_img_dsc, 0, sizeof(s_thumb_img_dsc));
+    return png;
+}
+
 void thumbnail_manager_clear_png(void)
 {
-    if(s_thumb_png)heap_caps_free(s_thumb_png);
-    s_thumb_png=NULL;s_thumb_png_len=0;
+    heap_caps_free(thumbnail_manager_release_png(NULL));
 }
 
 void thumbnail_manager_take_png(uint8_t *buf, size_t len)
@@ -357,6 +357,7 @@ typedef struct {
 
     int port;
     uint32_t revision, generation;
+    uint64_t file_key;
     bool force_refresh;
     bool sd_ok;
 } thumbnail_download_job_t;
@@ -366,6 +367,24 @@ static bool download_is_current(const thumbnail_download_job_t *job)
 {
     return job->revision == s_request_revision &&
            job->generation == moonraker_config_generation();
+}
+
+/* Live jobs resolve their own path without touching display-owned session buffers. */
+static bool resolve_download_path(thumbnail_download_job_t *job)
+{
+    if (job->thumb_path[0]) return true;
+    const size_t capacity = 8192;
+    char *body = heap_caps_calloc(1, capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!body) return false;
+    char encoded[sizeof(job->selected_file) * 3];
+    thumbnail_manager_url_encode(job->selected_file, encoded, sizeof(encoded));
+    int code = 0;
+    esp_err_t error = ESP_FAIL;
+    bool ok = moonraker_fetch_file_metadata(job->host, job->port, job->api_key, encoded,
+        body, capacity, &code, &error) &&
+        moonraker_find_thumbnail_path(body, job->selected_file, job->thumb_path, sizeof(job->thumb_path));
+    heap_caps_free(body);
+    return ok;
 }
 
 static void thumbnail_manager_download_task(void *arg)
@@ -378,8 +397,12 @@ static void thumbnail_manager_download_task(void *arg)
         portENTER_CRITICAL(&s_download_lock);
         bool current = download_is_current(job);
         portEXIT_CRITICAL(&s_download_lock);
+        if (!current || !resolve_download_path(job)) break;
+        portENTER_CRITICAL(&s_download_lock);
+        current = download_is_current(job);
+        portEXIT_CRITICAL(&s_download_lock);
         if (!current) break;
-        ok = download_thumbnail(job->host, job->port, job->api_key, job->selected_file,
+        ok = download_thumbnail(job->host, job->port, job->api_key, job->file_key,
             job->thumb_path, job->force_refresh, job->sd_ok, &png, &size);
         if (ok) break;
         portENTER_CRITICAL(&s_download_lock);
@@ -415,12 +438,13 @@ bool thumbnail_manager_start_download_task(
     const char *selected_file,
     const char *thumb_path,
     bool force_refresh,
-    bool sd_ok)
+    bool sd_ok,
+    files_preview_revision_t file_revision)
 {
     if (!host || !host[0] || strlen(host) >= sizeof(((thumbnail_download_job_t *)0)->host) ||
         port < 1 || port > 65535 ||
         !selected_file || !selected_file[0] || strlen(selected_file) >= sizeof(((thumbnail_download_job_t *)0)->selected_file) ||
-        !thumb_path || !thumb_path[0] || strlen(thumb_path) >= sizeof(((thumbnail_download_job_t *)0)->thumb_path)) {
+        (thumb_path && (!thumb_path[0] || strlen(thumb_path) >= sizeof(((thumbnail_download_job_t *)0)->thumb_path)))) {
         return false;
     }
 
@@ -454,9 +478,7 @@ bool thumbnail_manager_start_download_task(
             selected_file,
             sizeof(job->selected_file));
 
-    strlcpy(job->thumb_path,
-            thumb_path,
-            sizeof(job->thumb_path));
+    if (thumb_path) strlcpy(job->thumb_path, thumb_path, sizeof(job->thumb_path));
 
     /* This manager owns the active profile's selected-file preview only. */
     if (strcmp(host, moonraker_config_host()) || port != moonraker_config_port()) {
@@ -466,6 +488,10 @@ bool thumbnail_manager_start_download_task(
     }
     const char *api_key = moonraker_config_api_key();
     snprintf(job->api_key, sizeof(job->api_key), "%s", api_key ? api_key : "");
+    int profile = moonraker_config_active_profile_index();
+    if (sd_ok && thumb_path)
+        job->file_key = files_preview_key(host, port, profile,
+            moonraker_config_preview_scope(profile), selected_file, file_revision);
     if (generation != moonraker_config_generation()) {
         for (size_t i=0; i<sizeof(job->api_key); ++i) ((volatile char *)job->api_key)[i]=0;
         heap_caps_free(job);

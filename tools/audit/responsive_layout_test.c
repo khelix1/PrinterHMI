@@ -189,10 +189,10 @@ static void select_file(const char*p){assert(p&&p[0]);selections++;}
 static unsigned starts,cancels,refreshes,up_calls;
 static void up_fixture(void){up_calls++;}
 static void refresh_files(void){refreshes++;}
-static bool print_accept=true;
+static bool print_accept=true, print_uncertain;
 static unsigned start_attempts;
 static void (*start_hook)(void);
-static bool start_job(const char *filename){assert(filename&&s_detail_filename&&!strcmp(filename,s_detail_filename));char expected[256];snprintf(expected,sizeof(expected),"%s",filename);start_attempts++;if(start_hook)start_hook();assert(!strcmp(filename,expected));if(print_accept){starts++;print_confirm_cancel(NULL);}else ui_files_print_feedback("Moonraker rejected the start request. Check connection and retry.");return print_accept;}
+static bool start_job(const char *filename){assert(filename&&s_detail_filename&&!strcmp(filename,s_detail_filename));char expected[256];snprintf(expected,sizeof(expected),"%s",filename);start_attempts++;if(start_hook)start_hook();assert(!strcmp(filename,expected));if(print_accept){starts++;print_confirm_cancel(NULL);}else if(print_uncertain)ui_files_print_unconfirmed();else ui_files_print_feedback("Moonraker rejected the start request. Check connection and retry.");return print_accept;}
 static void cancel_job(void){cancels++;ui_files_close_detail_popup();}
 static lv_point_t files_touch;
 static bool files_touch_down;
@@ -202,6 +202,7 @@ static void drag_metadata(lv_obj_t *body){
  lv_indev_t*input=lv_indev_create();lv_indev_set_type(input,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(input,files_read_touch);lv_indev_set_scroll_limit(input,2);lv_indev_set_scroll_throw(input,0);
  int travel=(area.y2-area.y1)/2;if(travel<8)travel=8;files_touch=(lv_point_t){(area.x1+area.x2)/2,area.y2-4};files_touch_down=true;lv_indev_read(input);
  for(int step=1;step<=6;step++){files_touch.y=area.y2-4-travel*step/6;lv_indev_read(input);}
+ if(body==s_printer_file_list)assert(!ui_files_can_refresh_rows());
  files_touch_down=false;lv_indev_read(input);lv_obj_update_layout(body);assert(lv_obj_get_scroll_y(body)>before);
  /* Retire a synthetic pointer's throw animation before freeing it. The panel
   * pointer is permanent; the fixture creates/deletes one per drag case. */
@@ -303,9 +304,25 @@ static void files_scroll_damage_check(void)
  /* Physical drag must move the list without selecting a file. */
  lv_obj_scroll_to_y(s_printer_file_list,0,LV_ANIM_OFF);lv_obj_update_layout(s_printer_file_popup);
  unsigned selected=selections;drag_metadata(s_printer_file_list);assert(selected==selections);
+ lv_obj_scroll_to_y(s_printer_file_list,0,LV_ANIM_OFF);lv_obj_update_layout(s_printer_file_list);
+ lv_area_t list_area;lv_obj_get_coords(s_printer_file_list,&list_area);
+ lv_indev_t *input=lv_indev_create();lv_indev_set_type(input,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(input,files_read_touch);
+ assert(ui_files_can_refresh_rows());
+ files_touch=(lv_point_t){(list_area.x1+list_area.x2)/2,list_area.y1+15};
+ files_touch_down=true;lv_indev_read(input);assert(!ui_files_can_refresh_rows());
+ files_touch_down=false;lv_indev_read(input);assert(ui_files_can_refresh_rows()&&selections==selected+1);
+ lv_indev_delete(input);
  ui_files_hide();assert(!s_file_rows && !s_printer_file_list && !s_files_refresh_timer);
 }
+static unsigned browser_closes;
+static void browser_closed(void){assert(!ui_files_get_popup());++browser_closes;}
 static void run(int width){
+ unsigned before_close=browser_closes;
+ ui_files_show();ui_files_set_close_callback(browser_closed);ui_files_hide();
+ assert(browser_closes==before_close+1);
+ ui_files_hide();assert(browser_closes==before_close+1);
+ ui_files_show();ui_files_set_close_callback(browser_closed);lv_obj_delete(ui_files_get_popup());
+ assert(browser_closes==before_close+2);
  lv_tick_inc(FILES_START_ACK_WAIT_MS);
  ui_files_show();ui_files_set_browser_callbacks(NULL,NULL,NULL,up_fixture);ui_files_set_breadcrumb(NULL);ui_files_set_search_text("");assert(s_up_button&&lv_obj_has_state(s_up_button,LV_STATE_DISABLED));unsigned before_up=up_calls;lv_obj_send_event(s_up_button,LV_EVENT_CLICKED,NULL);assert(up_calls==before_up);
  ui_files_set_breadcrumb("parts/subfolder");assert(!lv_obj_has_state(s_up_button,LV_STATE_DISABLED));lv_obj_send_event(s_up_button,LV_EVENT_CLICKED,NULL);assert(up_calls==before_up+1);ui_files_set_breadcrumb(NULL);ui_files_set_search_text("needle");assert(!lv_obj_has_state(s_up_button,LV_STATE_DISABLED));
@@ -332,6 +349,17 @@ static void run(int width){
  const double file_sizes[]={256,16384,1048576,3221225472.0,0};
  for(int i=0;i<5;i++)ui_files_add_file_entry("folder/Very_long_operator_job_name_for_responsive_row_checks.gcode",file_sizes[i],i%2?0:1700000000,i*118);
  lv_obj_update_layout(s_printer_file_popup);
+ ui_files_set_status("");
+ ui_files_restore_list_scroll(35);
+ assert(ui_files_list_scroll_y()==35);
+ ui_files_set_refresh_notice("Refreshing");
+ assert(strstr(lv_label_get_text(s_breadcrumb_label),"Refreshing")&&ui_files_list_scroll_y()==35);
+ assert(lv_obj_has_flag(s_files_state->root,LV_OBJ_FLAG_HIDDEN));
+ ui_files_set_refresh_notice("Refresh failed - showing last list");
+ assert(strstr(lv_label_get_text(s_breadcrumb_label),"showing last list")&&ui_files_list_scroll_y()==35);
+ ui_files_set_refresh_notice("");
+ ui_files_restore_list_scroll(0);
+ lv_obj_scroll_to_y(s_printer_file_list,0,LV_ANIM_OFF);
  for(file_row_context_t *entry=s_file_rows;entry;entry=entry->next){
   lv_obj_t *name=lv_obj_get_child(entry->button,1),*metadata=lv_obj_get_child(entry->button,2);
   lv_area_t n,m;lv_obj_get_coords(name,&n);lv_obj_get_coords(metadata,&m);assert(n.y2<m.y1);
@@ -799,6 +827,8 @@ static void file_detail_allocation_check(void)
  ui_thumbnail_t *view=NULL;
  ui_files_show_detail_popup("test.gcode","Ready",&box,&view,cancel_job,start_job);
  assert(ui_files_detail_is_open()&&box&&view);
+ ui_files_show_detail_popup(NULL,"Ready",&box,&view,cancel_job,start_job);
+ assert(!ui_files_detail_is_open()&&!box&&!view);
  reject_file_detail_name=true;
  ui_files_show_detail_popup("test.gcode","Ready",&box,&view,cancel_job,start_job);
  reject_file_detail_name=false;
@@ -821,6 +851,16 @@ static void file_detail_allocation_check(void)
  assert(!s_print_confirm_popup);
  lv_obj_send_event(s_detail_start_button,LV_EVENT_CLICKED,NULL);
  assert(s_print_confirm_popup);
+ print_accept=false;print_uncertain=true;
+ lv_obj_send_event(s_print_accept_button,LV_EVENT_CLICKED,NULL);
+ assert(start_attempts==before+1&&lv_obj_has_state(s_print_accept_button,LV_STATE_DISABLED));
+ assert(strstr(lv_label_get_text(s_print_connection_label),"not confirmed"));
+ lv_obj_send_event(s_print_accept_button,LV_EVENT_CLICKED,NULL);
+ assert(start_attempts==before+1);
+ print_confirm_cancel(NULL);detail_start_event_cb(NULL);assert(!s_print_confirm_popup);
+ lv_tick_inc(FILES_START_ACK_WAIT_MS);
+ detail_start_event_cb(NULL);assert(s_print_confirm_popup);
+ print_accept=true;print_uncertain=false;before=start_attempts;
  lv_obj_add_event_cb(foreign,print_confirm_accept,LV_EVENT_CLICKED,NULL);
  lv_obj_send_event(foreign,LV_EVENT_CLICKED,NULL);
  assert(start_attempts==before);

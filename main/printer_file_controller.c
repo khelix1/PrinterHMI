@@ -7,10 +7,7 @@
 #include "esp_log.h"
 
 #include "moonraker.h"
-#include "thumbnail_manager.h"
 #include "thumbnail_session.h"
-#include "ui_dashboard.h"
-#include "ui_printer.h"
 
 static const char *TAG = "printer_file_ctrl";
 
@@ -42,14 +39,6 @@ bool printer_file_controller_select_file(
     /* The request may already refer to the selected-file buffer. */
     memmove(selected, path, length + 1);
 
-    thumbnail_manager_set_force_refresh(true);
-
-    if (ui_dashboard_thumb_canvas_file()) {
-        ui_dashboard_thumb_canvas_file()[0] = '\0';
-    }
-
-    ui_printer_preview_reset();
-
     ESP_LOGI(
         TAG,
         "PRINTER_FILE_SELECTED %s",
@@ -70,8 +59,10 @@ bool printer_file_controller_start_file(
     const char *api_key,
     const char *filename,
     char *status_text,
-    size_t status_text_size)
+    size_t status_text_size,
+    bool *outcome_uncertain)
 {
+    if (outcome_uncertain) *outcome_uncertain = false;
     if (!network_ready ||
         !host ||
         !host[0] ||
@@ -100,7 +91,8 @@ bool printer_file_controller_start_file(
         api_key,
         filename,
         &http_code,
-        &err);
+        &err,
+        outcome_uncertain);
 
     if (ok) {
         if (status_text && status_text_size > 0) {

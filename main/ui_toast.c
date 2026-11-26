@@ -23,7 +23,7 @@ typedef struct {
     ui_status_kind_t kind;
     int destination;
     int profile_index;
-    uint32_t owner;
+    uint32_t owner, serial;
     bool essential, connection;
     char title[80], detail[320], printer[80];
 } notice_t;
@@ -33,6 +33,8 @@ static ui_notification_level_t s_level; /* Quiet default; errors are never disab
 static lv_obj_t *s_toast, *s_preference_popup, *s_preference_value, *s_preference_status;
 static lv_timer_t *s_timer;
 static lv_obj_t *s_level_buttons[3], *s_preference_save, *s_notice_open, *s_notice_dismiss, *s_notice_body;
+static lv_obj_t *s_notice_count_label, *s_notice_overflow_label;
+static uint32_t s_displayed_notice, s_next_notice;
 static uint32_t s_surface_epoch,s_notice_epoch,s_preference_epoch;
 static bool s_notice_dispatching,s_preference_dispatching;
 static void notification_field_deleted(lv_event_t *event)
@@ -44,6 +46,8 @@ static void notification_field_deleted(lv_event_t *event)
     if(target==s_notice_body)s_notice_body=NULL;
     if(target==s_notice_open)s_notice_open=NULL;
     if(target==s_notice_dismiss)s_notice_dismiss=NULL;
+    if(target==s_notice_count_label)s_notice_count_label=NULL;
+    if(target==s_notice_overflow_label)s_notice_overflow_label=NULL;
     for(unsigned i=0;i<3;i++)if(target==s_level_buttons[i])s_level_buttons[i]=NULL;
 }
 static void notification_field_own(lv_obj_t *field)
@@ -60,6 +64,8 @@ static void surface_deleted(lv_event_t *event)
     if(lv_event_get_target_obj(event)!=s_toast)return;
     ++s_surface_epoch;
     s_toast=s_notice_open=s_notice_dismiss=s_notice_body=NULL;
+    s_notice_count_label=s_notice_overflow_label=NULL;
+    s_displayed_notice=0;
     lv_timer_t *timer=s_timer;s_timer=NULL;
     if(timer)lv_timer_delete(timer);
 }
@@ -69,6 +75,8 @@ static void close_surface(void)
     lv_timer_t *timer=s_timer;
     lv_obj_t *object=s_toast;
     s_timer=NULL;s_toast=s_notice_open=s_notice_dismiss=s_notice_body=NULL;
+    s_notice_count_label=s_notice_overflow_label=NULL;
+    s_displayed_notice=0;
     if(timer)lv_timer_delete(timer);
     if(object)lv_obj_delete(object);
 }
@@ -180,8 +188,27 @@ static void dismiss_notice(lv_event_t *event)
     s_notice_dispatching=true;dismiss_current_notice();s_notice_dispatching=false;
 }
 
-static void render_notice(void)
+static void update_notice_queue_labels(void)
 {
+    char count[48];
+    snprintf(count, sizeof(count), "%u notice%s", s_notice_count, s_notice_count == 1 ? "" : "s");
+    ui_value_set_text(s_notice_count_label, count);
+    if (s_overflow && s_notice_body && !s_notice_overflow_label) {
+        s_notice_overflow_label = text(s_notice_body,
+            "Additional notices are recorded in Event History.", UI_FONT_CAPTION, UI_WARN);
+        notification_field_own(s_notice_overflow_label);
+    }
+}
+
+static void render_notice_content(bool rebuild)
+{
+    /* Queue changes behind the displayed item must not destroy its buttons
+     * or reset its scroll position, including during a press. */
+    if (!rebuild && s_toast && s_notice_count &&
+        s_displayed_notice == s_notices[0].serial) {
+        update_notice_queue_labels();
+        return;
+    }
     uint32_t expected=s_surface_epoch+1;
     close_surface();
     if(expected!=s_surface_epoch || s_toast || !s_notice_count)return;
@@ -194,6 +221,7 @@ static void render_notice(void)
     s_toast = lv_obj_create(lv_layer_top());
     if(!s_toast)return;
     ++s_surface_epoch;
+    s_displayed_notice=notice->serial;
     ui_apply_popup_style(s_toast);
     lv_obj_set_size(s_toast, width, height);
     lv_obj_align(s_toast, LV_ALIGN_BOTTOM_RIGHT, -16, -16);
@@ -213,14 +241,14 @@ static void render_notice(void)
     text(body, notice->printer, UI_FONT_CAPTION, UI_TEXT_DIM);
     text(body, notice->title, UI_FONT_BODY_LARGE, ui_status_color(notice->kind));
     text(body, notice->detail, UI_FONT_BODY, UI_TEXT);
-    if (s_overflow) text(body, "Additional notices are recorded in Event History.", UI_FONT_CAPTION, UI_WARN);
     lv_obj_t *footer = column(s_toast);
     lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    char count[48];
-    snprintf(count, sizeof(count), "%u notice%s", s_notice_count, s_notice_count == 1 ? "" : "s");
-    lv_obj_t *label = text(footer, count, UI_FONT_CAPTION, UI_TEXT_DIM);
-    lv_obj_set_width(label, 0); lv_obj_set_flex_grow(label, 1);
+    s_notice_count_label = text(footer, "", UI_FONT_CAPTION, UI_TEXT_DIM);
+    notification_field_own(s_notice_count_label);
+    lv_obj_set_width(s_notice_count_label, 0);
+    lv_obj_set_flex_grow(s_notice_count_label, 1);
+    update_notice_queue_labels();
     if(notice->destination>=0 || notice->destination==NOTICE_OPEN_PRINTERS) {
         const char *name=notice->destination==NOTICE_OPEN_PRINTERS ? "OPEN PRINTERS" : notice->destination==UI_SHELL_PAGE_CONSOLE ? "OPEN CONSOLE" : notice->destination==UI_SHELL_PAGE_PRINTER ? "OPEN PRINTER" : "OPEN PAGE";
         lv_obj_t *open=ui_button_create(footer,UI_BUTTON_OUTLINED,name);
@@ -236,6 +264,8 @@ static void render_notice(void)
     ui_text_fit_single_line(lv_obj_get_child(close, 0), UI_FONT_BODY_LARGE);
     lv_label_set_long_mode(lv_obj_get_child(close, 0), LV_LABEL_LONG_CLIP);
 }
+static void render_notice(void) { render_notice_content(false); }
+
 void ui_toast_refresh_appearance(void)
 {
     /* Page recreation does not own this top-layer surface. Keep the notice
@@ -243,7 +273,7 @@ void ui_toast_refresh_appearance(void)
      * with the current theme and font metrics. A brief optional confirmation
      * can retire with the old appearance instead of restarting its timer. */
     if (!s_toast) return;
-    if (s_notice_count) render_notice();
+    if (s_notice_count) render_notice_content(true);
     else close_surface();
 }
 
@@ -331,6 +361,8 @@ static void toast_show_named(ui_status_kind_t kind, const char *title, const cha
     }
     memmove(s_notices + position + 1, s_notices + position,
         (s_notice_count - position) * sizeof(s_notices[0]));
+    if (++s_next_notice == 0) ++s_next_notice;
+    notice.serial=s_next_notice;
     s_notices[position] = notice; ++s_notice_count;++s_notice_epoch;
     render_notice();
 }

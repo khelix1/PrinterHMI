@@ -4445,3 +4445,41 @@ Run notifications_test.py and connection_refresh_race_test.py. Verify six-second
   profiles and check that old tool temperatures and progress disappear.
 - Run `studio_layout_test.py`, `studio_pages_test.py --variant PRINTER`,
   `hotend_layout_test.py`, and `printer_files_input_test.py` for host coverage.
+
+For Files preview cache isolation (v7.3.181-dev), open the same file twice and
+reload its folder. Replace that upload with a visually distinct file under the
+same name, refresh Files, then reopen File Details. Both surfaces should show
+the new preview once Moonraker has indexed the replacement. Repeat with two
+saved profile slots sharing the same host and port; each should build its own
+cache on first use. Reboot and confirm unchanged files still get cached rows.
+
+For Bed Mesh (v7.3.182-dev), open a probing review and put the printer into a
+busy or disconnected state. Start probing should disable and show why; it
+should re-enable when the same printer is idle and ready again. Bed Mesh
+remains viewable while printing. In the Save As name editor, enter a draft and
+clear the active mesh or disconnect. Continue should disable without losing
+the draft and recover when the same printer is ready with a current mesh.
+
+For print cancellation (v7.3.183-dev), open Stop Print or Cancel Object while
+the job is active. If the printer goes offline or the job changes, the confirm
+button should disable and explain why. Letting the same print pause should
+keep these actions available. In the host fixture, cancel different objects
+before the server reports either cancellation; reopening the first object's
+review must not resend that request while the original retry window is open.
+
+For Start Print (v7.3.184-dev), test a fixture where the print POST is sent
+but no reliable response returns. The UI should say Start not confirmed and
+block repeated starts briefly, including after closing and reopening the
+review for the same printer and job. Explicit permission or input rejection
+still allows normal retry. Open the same file twice, then replace it under
+the same name with a different modification timestamp: the second opening
+can use the saved preview and the replaced file must request a fresh one.
+
+For Files refresh continuity (v7.3.185-dev), scroll down in a folder with
+several file rows and tap Refresh. The list should stay visible. An unchanged
+response should leave thumbnails and scroll untouched. Upload or replace a
+file, and verify the refresh applies the change while keeping the scroll
+offset in the same folder. Disconnect during a refresh: the last list should
+remain visible with a failure notice. Close and reopen Files or change active
+printers while a request is in flight; a late response must not populate
+the new view.

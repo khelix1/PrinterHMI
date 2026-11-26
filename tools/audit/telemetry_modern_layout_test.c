@@ -103,8 +103,15 @@ for(unsigned theme=0;theme<5;theme++)for(unsigned density=0;density<3;density++)
  /* A discovery reorder and active tool change must retain the named trace. */
  moonraker_hotend_t swap=state.hotends[0];state.hotends[0]=state.hotends[2];state.hotends[2]=swap;strcpy(state.active_hotend,"extruder1");clock_us+=2000000;ui_telemetry_refresh(&state,clock_us);assert(!strcmp(s_hotend,"extruder2"));assert(lv_chart_get_series_y_array(s_charts[0].chart,s_charts[0].actual)[299]==2250);
  lv_dropdown_set_selected(s_range,0);lv_obj_send_event(s_range,LV_EVENT_VALUE_CHANGED,NULL);assert(s_window==60 && lv_chart_get_point_count(s_charts[0].chart)==60);
+ history_reads=0;ui_telemetry_charts_refresh(clock_us,false);assert(history_reads==61);
  tap(pointer,s_hold_button);assert(s_held&&lv_obj_has_state(s_hold_button,LV_STATE_CHECKED));int32_t held[60];memcpy(held,lv_chart_get_series_y_array(s_charts[0].chart,s_charts[0].actual),sizeof(held));
  state.hotends[0].temperature=227;clock_us+=10000000;ui_telemetry_refresh(&state,clock_us);assert(!memcmp(held,lv_chart_get_series_y_array(s_charts[0].chart,s_charts[0].actual),sizeof(held)));assert(strstr(lv_label_get_text(s_charts[0].value),"227.0"));assert(lv_obj_has_state(s_range,LV_STATE_DISABLED));assert(!strcmp(lv_label_get_text(s_charts[0].time),"Held"));
+ moonraker_state_t connected=state;
+ state.moonraker_ok=false;state.hotend_count=0;state.active_hotend[0]=0; /* Stale live flag. */
+ ui_telemetry_refresh(&state,clock_us);
+ assert(s_held&&!strcmp(s_hotend,"extruder2")&&strstr(lv_label_get_text(s_status),"Offline"));
+ assert(!memcmp(held,lv_chart_get_series_y_array(s_charts[0].chart,s_charts[0].actual),sizeof(held)));
+ state=connected;ui_telemetry_refresh(&state,clock_us);assert(s_held&&!strcmp(s_hotend,"extruder2"));
  tap(pointer,s_hold_button);assert(!s_held);values=lv_chart_get_series_y_array(s_charts[0].chart,s_charts[0].actual);assert(values[59]==2270 && values[58]==LV_CHART_POINT_NONE && values[54]==2250);
  state.live_data_ok=false;state.moonraker_ok=false;clock_us+=4000000;ui_telemetry_refresh(&state,clock_us);assert(strstr(lv_label_get_text(s_status),"Offline"));assert(strstr(lv_label_get_text(s_charts[0].value),"--"));assert(lv_chart_get_series_y_array(s_charts[0].chart,s_charts[0].actual)[59]==LV_CHART_POINT_NONE);
  tap(pointer,s_hold_button);assert(s_held);telemetry_history_reset();clock_us+=2000000;ui_telemetry_refresh(&state,clock_us);assert(!s_held && !telemetry_history_count());for(unsigned i=0;i<60;i++)assert(lv_chart_get_series_y_array(s_charts[0].chart,s_charts[0].actual)[i]==LV_CHART_POINT_NONE);
@@ -206,6 +213,26 @@ for(size_t i=1;i<300;i++) {
  assert(telemetry_history_get(i-1,&previous)&&telemetry_history_get(i,&current));
  assert(current.time_us/2000000==previous.time_us/2000000+1);
 }
+/* Live values move during a real drag, while the heavier plot update waits. */
+tap(pointer,s_tabs[UI_TELEMETRY_MOTION]);
+lv_obj_update_layout(s_panel);
+lv_obj_scroll_to_y(s_graph_host,0,LV_ANIM_OFF);
+assert(lv_obj_get_scroll_bottom(s_graph_host)>0);
+lv_indev_set_scroll_limit(pointer,2);
+lv_obj_remove_flag(s_graph_host,LV_OBJ_FLAG_SCROLL_MOMENTUM);
+lv_area_t graph_area;lv_obj_get_coords(s_graph_host,&graph_area);
+touch=(lv_point_t){(graph_area.x1+graph_area.x2)/2,graph_area.y2-8};
+pressed=true;lv_indev_read(pointer);
+for(int i=0;i<5;i++){touch.y-=8;lv_indev_read(pointer);}
+assert(lv_obj_is_scrolling(s_graph_host));
+int64_t prior_plot=s_plot_tick;
+state.live_velocity=141;clock_us+=2000000;ui_telemetry_refresh(&state,clock_us);
+assert(s_plot_tick==prior_plot&&strstr(lv_label_get_text(s_charts[0].value),"141.0"));
+pressed=false;lv_indev_read(pointer);
+for(int i=0;i<8&&lv_obj_is_scrolling(s_graph_host);i++){lv_tick_inc(20);lv_timer_handler();}
+assert(!lv_obj_is_scrolling(s_graph_host));
+ui_telemetry_refresh(&state,clock_us);assert(s_plot_tick==clock_us/2000000);
+tap(pointer,s_tabs[UI_TELEMETRY_HEAT]);
 /* Delays/offline/invalid sensors still produce honest gaps. */
 state.live_data_ok=false;clock_us+=8000000;ui_telemetry_refresh(&state,clock_us);
 state.live_data_ok=true;clock_us+=2000000;ui_telemetry_refresh(&state,clock_us);

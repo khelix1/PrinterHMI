@@ -8,6 +8,7 @@
 #include "moonraker_config_controller.h"
 #include "printer_connection_policy.h"
 #include "ui_toast.h"
+#include "ui_value_update.h"
 #include <string.h>
 #include <math.h>
 
@@ -97,7 +98,7 @@ static void set_factor_value_text(
         "%d%%",
         value);
 
-    if (strcmp(lv_label_get_text(label), text)) lv_label_set_text(label, text);
+    ui_value_set_text(label, text);
 }
 
 
@@ -376,7 +377,7 @@ static void refresh_filament_label(
     }
 
     if(ui_theme_is_studio()) {char *value=strchr(text,'\n');if(value)memmove(text,value+1,strlen(value+1)+1);}
-    lv_label_set_text(label, text);
+    ui_value_set_text(label, text);
 }
 
 
@@ -467,9 +468,10 @@ static void studio_motion_refresh(void)
     if(!s_studio_position)return;
     moonraker_state_t state;moonraker_state_snapshot(&state);
     char text[128];
-    if(state.toolhead_position_valid)snprintf(text,sizeof(text),"X %.1f    Y %.1f    Z %.2f",state.toolhead_x,state.toolhead_y,state.toolhead_z);
+    if(state.moonraker_ok && state.live_data_ok && state.toolhead_position_valid &&
+       isfinite(state.toolhead_x) && isfinite(state.toolhead_y) && isfinite(state.toolhead_z))snprintf(text,sizeof(text),"X %.1f    Y %.1f    Z %.2f",state.toolhead_x,state.toolhead_y,state.toolhead_z);
     else snprintf(text,sizeof(text),"X --    Y --    Z --");
-    lv_label_set_text(s_studio_position,text);
+    ui_value_set_text(s_studio_position,text);
 
 }
 static void studio_motion_create(lv_obj_t *card,lv_obj_t **speed,lv_obj_t **flow,lv_obj_t **layer,lv_obj_t **filament,lv_event_cb_t filament_cb)
@@ -816,32 +818,24 @@ void ui_printer_live_status_refresh(
     if (!owns_page) return;
     studio_motion_refresh();
 
-    if (printer_panel && speed_label) {
+    if (speed_label) {
         char text[48];
-
-        snprintf(
-            text,
-            sizeof(text),
-            ui_theme_is_studio()?"%.0f mm/s":"SPEED\n%.0f mm/s",
-            printer_live_velocity);
-
-        lv_label_set_text(
-            speed_label,
-            text);
+        if (moonraker_online && isfinite(printer_live_velocity) && printer_live_velocity >= 0)
+            snprintf(text, sizeof(text), ui_theme_is_studio() ? "%.0f mm/s" : "SPEED\n%.0f mm/s",
+                printer_live_velocity);
+        else
+            snprintf(text, sizeof(text), "%s-- mm/s", ui_theme_is_studio() ? "" : "SPEED\n");
+        ui_value_set_text(speed_label, text);
     }
 
-    if (printer_panel && flow_label) {
+    if (flow_label) {
         char text[48];
-
-        snprintf(
-            text,
-            sizeof(text),
-            ui_theme_is_studio()?"%.1f mm3/s":"FLOW\n%.1f mm3/s",
-            printer_live_flow);
-
-        lv_label_set_text(
-            flow_label,
-            text);
+        if (moonraker_online && isfinite(printer_live_flow) && printer_live_flow >= 0)
+            snprintf(text, sizeof(text), ui_theme_is_studio() ? "%.1f mm3/s" : "FLOW\n%.1f mm3/s",
+                printer_live_flow);
+        else
+            snprintf(text, sizeof(text), "%s-- mm3/s", ui_theme_is_studio() ? "" : "FLOW\n");
+        ui_value_set_text(flow_label, text);
     }
 
     if (printer_panel && layer_label) {
@@ -874,7 +868,7 @@ void ui_printer_live_status_refresh(
                 ui_theme_is_studio()?"-- / --":"LAYER\n-- / --");
         }
 
-        lv_label_set_text(
+        ui_value_set_text(
             layer_label,
             text);
     }

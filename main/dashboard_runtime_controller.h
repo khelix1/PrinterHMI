@@ -7,10 +7,6 @@
 #include "printer_layer_resolver.h"
 
 typedef void (*dashboard_runtime_void_cb_t)(void);
-typedef void (*dashboard_runtime_metadata_cb_t)(
-    const char *file,
-    char *out,
-    size_t out_size);
 
 typedef struct {
     printer_layer_metadata_t layer_metadata;
@@ -26,10 +22,10 @@ typedef struct {
     size_t last_print_state_size;
 
     bool preview_network_ready;
+    bool file_details_open;
 
     dashboard_runtime_void_cb_t set_live_target;
     dashboard_runtime_void_cb_t free_thumbnail;
-    dashboard_runtime_metadata_cb_t build_metadata;
     dashboard_runtime_void_cb_t start_delayed;
 } dashboard_runtime_context_t;
 

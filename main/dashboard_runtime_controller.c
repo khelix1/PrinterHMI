@@ -115,8 +115,8 @@ static void update_live_preview(
         .printer_state = state->printer_state,
         .printer_file = state->printer_file,
 
-        .moonraker_host = moonraker_config_host(),
-        .moonraker_port = moonraker_config_port(),
+        .profile_generation = moonraker_config_generation(),
+        .print_job_revision = state->print_job_revision,
 
         .selected_print_file =
             thumbnail_session_selected_file(),
@@ -137,14 +137,8 @@ static void update_live_preview(
         .printer_image =
             ui_printer_preview_image_ref(),
 
-        .metadata_info =
-            thumbnail_session_metadata_info(),
-        .metadata_info_size =
-            thumbnail_session_metadata_info_size(),
-
         .set_live_target = context->set_live_target,
         .free_thumbnail = context->free_thumbnail,
-        .build_metadata = context->build_metadata,
         .start_delayed = context->start_delayed,
     };
 
@@ -169,14 +163,15 @@ static void update_print_complete_cleanup(
             *context->dashboard_image = NULL;
         }
 
-        ui_dashboard_thumb_set_placeholder(
-            "PRINT\nTHUMBNAIL");
+        ui_dashboard_thumb_delete_canvas();
+        ui_dashboard_thumb_set_placeholder("PRINT\nTHUMBNAIL");
 
-        thumbnail_session_selected_file()[0] = 0;
-        thumbnail_session_selected_thumbnail_path()[0] = 0;
-
-        if (context->free_thumbnail) {
-            context->free_thumbnail();
+        /* File Details has its own selection and may be open while a live
+         * print ends. Let that popup finish its request normally. */
+        if (!context->file_details_open) {
+            thumbnail_session_selected_file()[0] = 0;
+            thumbnail_session_selected_thumbnail_path()[0] = 0;
+            if (context->free_thumbnail) context->free_thumbnail();
         }
 
         ESP_LOGI(TAG, "DASH_PRINT_COMPLETE cleanup");

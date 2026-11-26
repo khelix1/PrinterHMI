@@ -14,6 +14,9 @@ typedef void (*ui_files_action_cb_t)(void);
 typedef void (*ui_files_folder_cb_t)(const char *path);
 
 void ui_files_set_status(const char *text);
+void ui_files_set_refresh_notice(const char *message);
+int32_t ui_files_list_scroll_y(void);
+void ui_files_restore_list_scroll(int32_t y);
 lv_obj_t *ui_files_get_popup(void);
 void ui_files_set_callbacks(ui_files_refresh_cb_t refresh_cb,
                                 ui_files_select_cb_t select_cb,
@@ -31,6 +34,7 @@ void ui_files_add_folder_button(const char *name,
 void ui_files_set_breadcrumb(const char *path);
 void ui_files_set_sort_text(const char *text);
 void ui_files_set_search_text(const char *text);
+void ui_files_set_close_callback(ui_files_action_cb_t callback);
 void ui_files_set_browser_callbacks(
     ui_files_search_cb_t search_cb,
     ui_files_action_cb_t sort_cb,
@@ -54,4 +58,6 @@ bool ui_files_can_refresh_rows(void);
 void ui_files_update_detail_metadata(const char *metadata_text,
                                          bool ready);
 
+/* A submitted request with no reliable response temporarily blocks retries. */
+void ui_files_print_unconfirmed(void);
 void ui_files_print_feedback(const char *message);

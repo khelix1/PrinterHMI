@@ -160,6 +160,20 @@ static void stale_review_checks(const bed_mesh_snapshot_t *mesh)
 {
  unsigned before=sends;bool old_accept=accept;accept=true;
  ui_bed_mesh_profiles_show_cb(NULL);save_as_profile_cb(NULL);
+ lv_textarea_set_text(s.profile_name_input,"kept_after_disconnect");
+ live.moonraker_ok=false;ui_bed_mesh_profiles_refresh_availability();
+ assert(lv_obj_has_state(s.editor_continue,LV_STATE_DISABLED));
+ assert(strstr(lv_label_get_text(s.editor_feedback),"Offline"));
+ live.moonraker_ok=true;ui_bed_mesh_profiles_refresh_availability();
+ assert(!lv_obj_has_state(s.editor_continue,LV_STATE_DISABLED));
+ assert(!strcmp(lv_textarea_get_text(s.profile_name_input),"kept_after_disconnect"));
+ next_mesh=*mesh;next_mesh.valid=false;s.sync_mesh=sync_review_mesh;
+ save_name_continue_cb(NULL);
+ assert(s.profile_editor&&!s.profile_confirm&&sends==before);
+ assert(lv_obj_has_state(s.editor_continue,LV_STATE_DISABLED));
+ assert(strstr(lv_label_get_text(s.editor_feedback),"No current mesh"));
+ s.sync_mesh=NULL;close_profile_popup_cb(NULL);ui_bed_mesh_profiles_update(mesh);
+ ui_bed_mesh_profiles_show_cb(NULL);save_as_profile_cb(NULL);
  load_selected_profile_cb(NULL);assert(sends==before);
  lv_textarea_set_text(s.profile_name_input,"replaced_during_review");save_name_continue_cb(NULL);
  next_mesh=*mesh;next_mesh.mesh_revision++;

@@ -120,12 +120,16 @@ reuse. Profile changes are fenced before I/O, decode/store and publication.
 
 With SD mounted, decoded pixels are stored in 256 fixed buckets under
 `/sdcard/hmi/rows/00.rgb` through `ff.rgb` (about 4.8 MB of live records). Headers
-include the full endpoint/path/revision key, dimensions, exact byte length and
+include the full profile slot, saved connection scope, endpoint, and file revision key, dimensions, exact byte length and
 header/pixel checksums. Collisions, invalid dimensions, corrupt/truncated/trailing
 records miss safely. Replacement is best-effort with bounded temporary/backup
 names; an SD failure falls back to network/decode. Credentials are not stored.
-Rows no longer use unversioned compressed PNG caches that cannot detect an
-overwritten file. Other page and fullscreen caches remain unchanged.
+The File Details popup keys saved PNGs on the same identity plus the resolved
+thumbnail path. It obtains file size and modification time in the existing
+Moonraker metadata request. A missing scope or file revision bypasses disk reuse
+and falls back to the live request. Old row cache entries recycle in place; older
+PNG cache names are no longer consulted. Live-print previews continue to use
+their separate profile snapshot.
 
 Unseen files still pay the initial HTTP/decode cost. RAM hits avoid both during
 the session, and decoded SD hits retain the benefit across restarts. File-list

@@ -81,8 +81,12 @@ static void range_cb(lv_event_t *e)
 static void hotend_cb(lv_event_t *e)
 {
     if(!s_panel || !s_hotend_selector || s_held || (e && (lv_event_get_code(e)!=LV_EVENT_VALUE_CHANGED || lv_event_get_target_obj(e)!=s_hotend_selector)))return;
-    lv_dropdown_get_selected_str(s_hotend_selector,s_hotend,sizeof(s_hotend));
-    if(!strcmp(s_hotend,"Nozzle"))snprintf(s_hotend,sizeof(s_hotend),"%s",s_latest.active_hotend);
+    char selected[sizeof(s_hotend)];
+    lv_dropdown_get_selected_str(s_hotend_selector,selected,sizeof(selected));
+    if(!strcmp(selected,"Nozzle")) {
+        if(!s_latest.moonraker_ok || !s_latest.live_data_ok)return;
+        snprintf(s_hotend,sizeof(s_hotend),"%s",s_latest.active_hotend);
+    } else snprintf(s_hotend,sizeof(s_hotend),"%s",selected);
     telemetry_render(true);
 }
 
@@ -124,7 +128,7 @@ void ui_telemetry_show(void)
     s_history_available=telemetry_history_init();s_generation=telemetry_history_generation();
     s_now_us=esp_timer_get_time();moonraker_state_snapshot(&s_latest);
     s_held=false;s_plot_tick=-1;s_view=UI_TELEMETRY_HEAT;
-    s_hotend_options[0]='\0';snprintf(s_hotend,sizeof(s_hotend),"%s",s_latest.active_hotend);
+    s_hotend_options[0]='\0';s_hotend[0]='\0';
     s_panel=lv_obj_create(lv_screen_active());
     int32_t screen_width=lv_display_get_horizontal_resolution(NULL),screen_height=lv_display_get_vertical_resolution(NULL);
     int32_t width=ui_theme_is_studio()?976:854,height=ui_theme_is_studio()?424:528;
@@ -189,6 +193,17 @@ void ui_telemetry_hide(void)
 static void synchronize_hotends(void)
 {
     if(!s_hotend_selector)return;
+    if(!s_latest.moonraker_ok || !s_latest.live_data_ok) {
+        /* Keep the same printer's tool selection during a reconnect.
+         * A profile change clears the cached options before reaching here. */
+        if(!s_hotend_options[0]) {
+            snprintf(s_hotend_options,sizeof(s_hotend_options),"Nozzle");
+            lv_dropdown_set_options(s_hotend_selector,s_hotend_options);
+        }
+        return;
+    }
+    char previous_hotend[sizeof(s_hotend)];
+    memcpy(previous_hotend,s_hotend,sizeof(previous_hotend));
     char options[sizeof(s_hotend_options)]="",first[MOONRAKER_HOTEND_NAME_MAX]="";
     unsigned selected=0,count=0,active_index=0;bool found=false,active_found=false;
     size_t used=0;
@@ -212,6 +227,8 @@ static void synchronize_hotends(void)
     if(strcmp(options,s_hotend_options)) {
         snprintf(s_hotend_options,sizeof(s_hotend_options),"%s",options);
         lv_dropdown_set_options(s_hotend_selector,options);lv_dropdown_set_selected(s_hotend_selector,selected);
+    }
+    if(strcmp(previous_hotend,s_hotend)) {
         s_held=false;s_plot_tick=-1;
     }
 }
@@ -241,7 +258,7 @@ static void telemetry_render(bool force)
     ui_button_set_filter_active(s_hold_button,s_held);
     ui_button_set_filter_active(s_scale_button,s_include_targets);
     telemetry_sample_t sample;telemetry_history_from_state(&s_latest,s_now_us,&sample);
-    bool live=s_latest.live_data_ok;
+    bool live=s_latest.moonraker_ok && s_latest.live_data_ok;
     char status[160];
     if(!live)snprintf(status,sizeof(status),"%s%s",s_latest.moonraker_ok?"Waiting for Klipper":"Offline",s_held?" | Graph held":"");
     else if(s_held)snprintf(status,sizeof(status),"Graph held | Values live");
@@ -250,7 +267,12 @@ static void telemetry_render(bool force)
     ui_telemetry_charts_configure(s_view,s_window,s_hotend,s_include_targets);
     ui_telemetry_charts_update_live(&sample,live,s_held);
     int64_t tick=s_now_us/TELEMETRY_HISTORY_SAMPLE_INTERVAL_US;
-    if(!s_held && (force || tick!=s_plot_tick)) {ui_telemetry_charts_refresh(s_now_us,false);if(epoch!=s_telemetry_epoch || !s_panel)return;s_plot_tick=tick;}
+    bool graph_scrolling=s_graph_host && lv_obj_is_scrolling(s_graph_host);
+    if(!s_held && (force || (!graph_scrolling && tick!=s_plot_tick))) {
+        ui_telemetry_charts_refresh(s_now_us,false);
+        if(epoch!=s_telemetry_epoch || !s_panel)return;
+        s_plot_tick=tick;
+    }
     if(epoch!=s_telemetry_epoch || !s_panel)return;
     size_t count=telemetry_history_count();telemetry_sample_t last;
     if(epoch!=s_telemetry_epoch || !s_panel)return;

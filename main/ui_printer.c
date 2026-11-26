@@ -6,6 +6,7 @@
 #include "printer_controller.h"
 #include "moonraker_config_controller.h"
 #include "printer_preview_cache.h"
+#include "printer_preview_identity.h"
 #include "ui_preview_lightbox.h"
 #include "ui_theme.h"
 #include "ui_thumbnail.h"
@@ -187,12 +188,7 @@ void ui_printer_preview_show(
     bool printer_is_live =
         printer_controller_is_live_state(printer_state);
 
-    const char *preview_file =
-        printer_is_live &&
-        printer_file &&
-        printer_file[0]
-            ? printer_file
-            : selected_file;
+    (void)selected_file; /* An idle preview still represents the cached file. */
 
     const char *cached_file = NULL;
     uint32_t cached_revision = 0;
@@ -205,16 +201,7 @@ void ui_printer_preview_show(
             &cached_file,
             &cached_revision);
 
-    if (cached_image &&
-        cached_file &&
-        cached_file[0]) {
-        /*
-         * The preview cache is already isolated by active profile and
-         * printer endpoint. Treat that ownership as authoritative here.
-         * Moonraker and metadata paths can represent the same G-code with
-         * different prefixes, so a second raw-string filename gate can
-         * incorrectly hide the valid image that Dashboard is displaying.
-         */
+    if (cached_image && printer_preview_can_show(cached_file, printer_is_live, printer_file)) {
         if (s_preview_canvas) {
             lv_obj_delete(s_preview_canvas);
             s_preview_canvas = NULL;
@@ -253,30 +240,28 @@ void ui_printer_preview_show(
             lv_obj_add_flag(s_preview_label, LV_OBJ_FLAG_HIDDEN);
         }
 
-        if (s_preview_image) {
+        if (s_preview_image && lv_obj_has_flag(s_preview_image, LV_OBJ_FLAG_HIDDEN))
             lv_obj_clear_flag(s_preview_image, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_move_foreground(s_preview_image);
-        }
 
         preview_copy_text(
             s_preview_canvas_file,
             sizeof(s_preview_canvas_file),
-            preview_file && preview_file[0]
-                ? preview_file
-                : cached_file);
+            cached_file);
 
         return;
     }
 
-    /* PRINTER_PREVIEW_STRICT_PROFILE_CONSUMER
-     * A Printer page may display only the image owned by its active profile.
-     * The process-wide thumbnail manager is a transient decode pipeline and
-     * must never be used as a UI fallback after a profile cache miss or file
-     * identity mismatch.
-     */
-    preview_show_placeholder();
-    return;
-
+    if (s_preview_canvas || (s_preview_image && !lv_obj_has_flag(s_preview_image, LV_OBJ_FLAG_HIDDEN))) {
+        if (s_preview_canvas) lv_obj_add_flag(s_preview_canvas, LV_OBJ_FLAG_HIDDEN);
+        if (s_preview_image) lv_obj_add_flag(s_preview_image, LV_OBJ_FLAG_HIDDEN);
+        s_preview_cache_revision = 0;
+        s_preview_cache_profile_index = -1;
+    }
+    s_preview_canvas_file[0] = '\0';
+    if (!s_preview_label || lv_obj_has_flag(s_preview_label, LV_OBJ_FLAG_HIDDEN)) {
+        preview_show_placeholder();
+        if (s_preview_label) lv_obj_clear_flag(s_preview_label, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 void ui_printer_preview_reset(void)

@@ -20,6 +20,8 @@
 #include "moonraker_config_controller.h"
 #include "printer_profile_health.h"
 #include "printer_preview_cache.h"
+#include "printer_preview_identity.h"
+#include "thumbnail_render.h"
 #include "printer_preview_store.h"
 #include "thumbnail_manager.h"
 
@@ -173,7 +175,7 @@ static void poll_profile(int index, const moonraker_profile_t *profile,
             return;
         }
 
-        printer_profile_health_report_live_state(index, false, NULL);
+        printer_profile_health_report_live_state(index, connection_revision, false, NULL, NULL);
 
         /* Keep a previously-online profile in VERIFYING until a second
          * failure confirms it. A confirmed offline profile returns to
@@ -226,7 +228,7 @@ static void poll_profile(int index, const moonraker_profile_t *profile,
 
         if (fault) {
             printer_profile_health_set_live_state(
-                index, true, false, klipper_state);
+                index, true, false, klipper_state, NULL);
         } else {
             printer_profile_health_set_verifying(index);
         }
@@ -244,14 +246,22 @@ static void poll_profile(int index, const moonraker_profile_t *profile,
     }
 
     cJSON_Delete(root);
+    if (!state[0]) return; /* Incomplete snapshots must not erase the known job. */
 
-    printer_profile_health_report_live_state(index, true, state);
+    bool printing = state_has_current_print(state);
+    if (printer_profile_health_report_live_state(index, connection_revision, true, state,
+            printing ? file : NULL))
+        __atomic_store_n(&s_image_retry_after_us[index], 0, __ATOMIC_RELAXED);
 
-    if (candidate->index < 0 && state_has_current_print(state) && file[0] &&
+    if (candidate->index < 0 && printing && printer_preview_has_name(file) &&
         now >= __atomic_load_n(&s_image_retry_after_us[index], __ATOMIC_RELAXED) &&
-        !printer_preview_cache_matches(index, file)) {
-        candidate->index = index;
-        strlcpy(candidate->file, file, sizeof(candidate->file));
+        bsp_display_lock(20)) {
+        if (profile_request_current(index, profile, generation_before, network_epoch, connection_revision) &&
+            !printer_preview_cache_matches(index, file)) {
+            candidate->index = index;
+            strlcpy(candidate->file, file, sizeof(candidate->file));
+        }
+        bsp_display_unlock();
     }
 }
 
@@ -335,25 +345,39 @@ static void fetch_preview(int index, const moonraker_profile_t *profile,
     }
 
     bool installed = false;
-
+    bool use_legacy_decoder = true;
+#if LV_USE_LODEPNG
+    uint16_t *pixels = NULL;
+    int width = 0, height = 0;
+    bool rendered = false;
+    if (thumbnail_render_is_png(png, png_size)) {
+        use_legacy_decoder = false;
+        pixels = heap_caps_malloc(PROFILE_PREVIEW_WIDTH * PROFILE_PREVIEW_HEIGHT * sizeof(*pixels),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        rendered = pixels && thumbnail_render_png_rgb565_aspect(png, png_size, pixels,
+            PROFILE_PREVIEW_WIDTH, PROFILE_PREVIEW_HEIGHT, &width, &height);
+    }
+    if ((rendered || use_legacy_decoder) && bsp_display_lock(1000)) {
+#else
     if (bsp_display_lock(1000)) {
-        if (!profile_request_current(index, profile, generation_before, network_epoch, connection_revision)) {
-            bsp_display_unlock();
-            heap_caps_free(png);
-            return;
+#endif
+        if (profile_request_current(index, profile, generation_before, network_epoch, connection_revision)) {
+            if (use_legacy_decoder) {
+                installed = printer_preview_cache_publish_png(index, host, port, file, png,
+                    png_size, PROFILE_PREVIEW_WIDTH, PROFILE_PREVIEW_HEIGHT);
+            }
+#if LV_USE_LODEPNG
+            else {
+                installed = printer_preview_cache_take_pixels(index, host, port, file,
+                    &pixels, width, height);
+            }
+#endif
         }
-        installed = printer_preview_cache_publish_png(
-            index,
-            host,
-            port,
-            file,
-            png,
-            png_size,
-            PROFILE_PREVIEW_WIDTH,
-            PROFILE_PREVIEW_HEIGHT);
-
         bsp_display_unlock();
     }
+#if LV_USE_LODEPNG
+    heap_caps_free(pixels);
+#endif
 
     if (installed && profile_request_current(index, profile, generation_before, network_epoch, connection_revision)) {
         printer_preview_store_store_png(
@@ -362,7 +386,8 @@ static void fetch_preview(int index, const moonraker_profile_t *profile,
             port,
             file,
             png,
-            png_size);
+            png_size,
+            connection_revision);
     }
 
     heap_caps_free(png);

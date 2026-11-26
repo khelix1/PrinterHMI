@@ -394,6 +394,46 @@ static void notification_lifecycle_checks(void)
     assert(!s_preference_popup&&!s_preference_save);preference_save(NULL);preference_toggle(NULL);assert(ui_toast_set_level(UI_NOTIFY_QUIET));
 }
 
+static bool notice_pressed;
+static lv_point_t notice_touch;
+
+static void read_notice_touch(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point=notice_touch;
+    data->state=notice_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void notice_queue_preserves_press(void)
+{
+    ui_toast_close();
+    assert(ui_toast_set_level(UI_NOTIFY_STANDARD));
+    lv_indev_t *input=lv_indev_create();
+    lv_indev_set_type(input,LV_INDEV_TYPE_POINTER);
+    lv_indev_set_mode(input,LV_INDEV_MODE_EVENT);
+    lv_indev_set_read_cb(input,read_notice_touch);
+    ui_toast_show(UI_STATUS_WARNING,"VISIBLE","Press Dismiss while another notice arrives.");
+    lv_obj_update_layout(s_toast);
+    lv_area_t area;
+    lv_obj_get_coords(s_notice_dismiss,&area);
+    notice_touch=(lv_point_t){(area.x1+area.x2)/2,(area.y1+area.y2)/2};
+    notice_pressed=true;
+    lv_indev_read(input);
+    assert(lv_obj_has_state(s_notice_dismiss,LV_STATE_PRESSED));
+    uint32_t surface=s_surface_epoch;
+    ui_toast_show(UI_STATUS_INFO,"QUEUED","Keep the visible notice in place.");
+    assert(s_surface_epoch==surface&&s_notice_count==2);
+    assert(!strcmp(lv_label_get_text(s_notice_count_label),"2 notices"));
+    notice_pressed=false;
+    lv_indev_read(input);
+    assert(s_notice_count==1&&!strcmp(s_notices[0].title,"QUEUED"));
+    surface=s_surface_epoch;
+    ui_toast_show(UI_STATUS_DANGER,"URGENT","Replace the less urgent visible notice.");
+    assert(s_surface_epoch!=surface&&!strcmp(s_notices[0].title,"URGENT"));
+    lv_indev_delete(input);
+    ui_toast_close();
+}
+
 /* Appearance changes must rebuild the persistent top-layer notice as well
  * as pages, without logging twice, discarding faults or retargeting actions. */
 static void notification_theme_switch_checks(void)
@@ -494,5 +534,5 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
  completion_checks();
  completion_after_gap_checks();
  reachable_without_telemetry_checks();
- notification_theme_switch_checks();
+ notice_queue_preserves_press();notification_theme_switch_checks();
  lv_display_delete(d);lv_deinit();puts("PASS: global quiet/confirmation policy, persistent faults, deduplication/priority/bounded queue, event history, profile identity, preference persistence/failure, layouts and lifecycle across all themes/densities/text sizes/viewports");return 0;}

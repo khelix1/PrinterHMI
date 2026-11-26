@@ -56,6 +56,8 @@ const char *moonraker_config_active_profile_name(void);
 uint32_t moonraker_config_generation(void);
 /* Changes only when this slot's saved connection settings change. */
 uint32_t moonraker_config_connection_revision(int profile_index);
+/* Worker reads under the display lock. UINT32_MAX means unavailable. */
+uint32_t moonraker_config_preview_scope(int profile_index);
 
 /* Partial/failed loads protect the saved collection from ordinary edits until
  * a complete successful reload or explicit validated backup replacement. */

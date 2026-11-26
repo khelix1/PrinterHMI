@@ -1,6 +1,5 @@
 #include "files_row_rgb_cache.h"
 #include <errno.h>
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -14,13 +13,6 @@ static uint32_t checksum(const void *data,size_t size){
 }
 static void put32(unsigned char *out,uint32_t value){for(unsigned i=0;i<4;i++)out[i]=(unsigned char)(value>>(i*8));}
 static uint32_t get32(const unsigned char *in){uint32_t value=0;for(unsigned i=0;i<4;i++)value|=(uint32_t)in[i]<<(i*8);return value;}
-uint64_t files_row_rgb_key(const char *host,int port,const char *file,double size,double modified){
-    if(!host||!host[0]||!file||!file[0]||port<1||port>65535||!isfinite(size)||!isfinite(modified)||size<=0||modified<=0)return 0;
-    char identity[512];int n=snprintf(identity,sizeof(identity),"%s\n%d\n%s\n%.17g\n%.17g",host,port,file,size,modified);
-    if(n<1||(size_t)n>=sizeof(identity))return 0;
-    uint64_t hash=UINT64_C(14695981039346656037);
-    for(int i=0;i<n;i++){hash^=(unsigned char)identity[i];hash*=UINT64_C(1099511628211);}return hash?hash:1;
-}
 static bool cache_path(uint64_t key,char *path,size_t capacity){
     int n=snprintf(path,capacity,FILES_ROW_RGB_ROOT "/%02x.rgb",(unsigned)(key%FILES_ROW_RGB_BUCKETS));
     return key&&n>0&&(size_t)n<capacity;

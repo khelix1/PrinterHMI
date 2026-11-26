@@ -20,10 +20,15 @@ static void snapshot(int theme,const char *name){const char *folder=getenv("OBJE
 static void inside(lv_obj_t *child,lv_obj_t *parent){lv_area_t a,b;lv_obj_get_coords(child,&a);lv_obj_get_coords(parent,&b);if(!(a.x1>=b.x1&&a.x2<=b.x2&&a.y1>=b.y1&&a.y2<=b.y2)){fprintf(stderr,"Outside %d,%d..%d,%d vs %d,%d..%d,%d\n",a.x1,a.y1,a.x2,a.y2,b.x1,b.y1,b.x2,b.y2);abort();}}
 static moonraker_exclude_state_t fixture;
 static uint32_t generation=1;static unsigned status_calls;
+static bool disconnect_during_object_snapshot;
 uint32_t moonraker_config_generation(void){return generation;}
-void moonraker_exclude_state_snapshot(moonraker_exclude_state_t *out){*out=fixture;}
+void moonraker_exclude_state_snapshot(moonraker_exclude_state_t *out)
+{
+ *out=fixture;
+ if(disconnect_during_object_snapshot)state.moonraker_ok=false;
+}
 void ui_dashboard_status_popup_show(const char *title,const char *message){assert(!strcmp(title,"CANCEL OBJECT"));assert(message&&message[0]);status_calls++;}
-static void reset(void){close_object_list_cb(NULL);s_object_pending=false;accepted=true;send_mode=0;ui_printer_popups_set_control_sender(NULL);memset(&state,0,sizeof(state));state.moonraker_ok=state.live_data_ok=true;strcpy(state.printer_state,"printing");memset(&fixture,0,sizeof(fixture));fixture.available=true;fixture.object_count=48;fixture.truncated=true;fixture.bed_bounds_valid=true;fixture.bed_max_x=280;fixture.bed_max_y=260;for(int i=0;i<48;i++){memset(fixture.objects[i].name,'a'+i%26,95);snprintf(fixture.objects[i].name+91,5,"%04d",i);fixture.objects[i].excluded=i==0;fixture.objects[i].current=i==1;fixture.objects[i].has_center=true;fixture.objects[i].center.x=20+(i%8)*30;fixture.objects[i].center.y=20+(i/8)*35;}generation++;}
+static void reset(void){close_object_list_cb(NULL);memset(s_object_requests,0,sizeof(s_object_requests));accepted=true;send_mode=0;ui_printer_popups_set_control_sender(NULL);memset(&state,0,sizeof(state));state.moonraker_ok=state.live_data_ok=true;strcpy(state.printer_state,"printing");memset(&fixture,0,sizeof(fixture));fixture.available=true;fixture.object_count=48;fixture.truncated=true;fixture.bed_bounds_valid=true;fixture.bed_max_x=280;fixture.bed_max_y=260;for(int i=0;i<48;i++){memset(fixture.objects[i].name,'a'+i%26,95);snprintf(fixture.objects[i].name+91,5,"%04d",i);fixture.objects[i].excluded=i==0;fixture.objects[i].current=i==1;fixture.objects[i].has_center=true;fixture.objects[i].center.x=20+(i%8)*30;fixture.objects[i].center.y=20+(i/8)*35;}generation++;}
 static bool checked_send(const char *command)
 {
  send(command);unsigned during=send_mode;send_mode=0;
@@ -45,6 +50,18 @@ static void safety_checks(void)
  assert(!strcmp(s_exclude_snapshot->objects[1].name,original_name)&&!strcmp(s_confirm_object,original_name));
  accepted=true;send_mode=1;confirm_cancel_object_cb(NULL);assert(sends==before+2&&!s_object_list_popup&&!s_object_status&&!s_object_send);confirm_cancel_object_cb(NULL);assert(sends==before+2);
  ui_printer_popups_show_cancel_object(send);show_object_confirm(original_name);confirm_cancel_object_cb(NULL);assert(sends==before+2&&strstr(lv_label_get_text(s_object_status),"already sent"));lv_tick_inc(5000);confirm_cancel_object_cb(NULL);assert(sends==before+3&&!s_object_list_popup);
+ /* A, B, then A within the acknowledgment window must not resend A. */
+ reset();unsigned initial=sends;
+ ui_printer_popups_show_cancel_object(send);show_object_confirm(fixture.objects[1].name);confirm_cancel_object_cb(NULL);
+ ui_printer_popups_show_cancel_object(send);show_object_confirm(fixture.objects[2].name);confirm_cancel_object_cb(NULL);
+ ui_printer_popups_show_cancel_object(send);show_object_confirm(fixture.objects[1].name);confirm_cancel_object_cb(NULL);
+ assert(sends==initial+2&&lv_obj_has_state(s_object_confirm_action,LV_STATE_DISABLED));
+ lv_tick_inc(5000);print_review_tick(NULL);assert(!lv_obj_has_state(s_object_confirm_action,LV_STATE_DISABLED));
+ disconnect_during_object_snapshot=true;
+ click(s_object_confirm_action);disconnect_during_object_snapshot=false;
+ assert(sends==initial+2&&lv_obj_has_state(s_object_confirm_action,LV_STATE_DISABLED));
+ state.moonraker_ok=true;print_review_tick(NULL);assert(!lv_obj_has_state(s_object_confirm_action,LV_STATE_DISABLED));
+ click(s_object_confirm_action);assert(sends==initial+3&&!s_print_review_timer);
  for(unsigned during=2;during<=6;during++){
   reset();ui_printer_popups_set_control_sender(checked_send);ui_printer_popups_show_cancel_object(send);show_object_confirm(fixture.objects[1].name);before=sends;send_mode=during;confirm_cancel_object_cb(NULL);assert(sends==before+1&&!s_object_dispatching);
   if(during==2)assert(!s_object_list_popup&&!s_object_status&&!s_object_send&&!s_exclude_snapshot);

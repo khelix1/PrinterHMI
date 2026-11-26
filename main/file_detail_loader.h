@@ -1,12 +1,15 @@
 #pragma once
 
+#include "files_preview_identity.h"
+
 #include <stdbool.h>
 
 typedef void (*file_detail_loader_ready_cb_t)(
     const char *file,
     bool metadata_ok,
     const char *metadata_text,
-    const char *thumbnail_path);
+    const char *thumbnail_path,
+    files_preview_revision_t revision);
 
 bool file_detail_loader_start(
     const char *host,

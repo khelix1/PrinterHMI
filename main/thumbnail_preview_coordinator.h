@@ -1,22 +1,19 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "lvgl.h"
 
 typedef void (*thumbnail_preview_coordinator_void_fn_t)(void);
 
-typedef void (*thumbnail_preview_coordinator_metadata_fn_t)(
-    const char *file,
-    char *out,
-    size_t out_size);
 
 typedef struct {
     const char *printer_state;
     const char *printer_file;
 
-    const char *moonraker_host;
-    int moonraker_port;
+    uint32_t profile_generation;
+    uint32_t print_job_revision;
 
     char *selected_print_file;
     size_t selected_print_file_size;
@@ -31,12 +28,8 @@ typedef struct {
     lv_obj_t **printer_canvas;
     lv_obj_t **printer_image;
 
-    char *metadata_info;
-    size_t metadata_info_size;
-
     thumbnail_preview_coordinator_void_fn_t set_live_target;
     thumbnail_preview_coordinator_void_fn_t free_thumbnail;
-    thumbnail_preview_coordinator_metadata_fn_t build_metadata;
     thumbnail_preview_coordinator_void_fn_t start_delayed;
 } thumbnail_preview_coordinator_context_t;
 

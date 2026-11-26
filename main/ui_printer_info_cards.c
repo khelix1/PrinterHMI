@@ -360,8 +360,7 @@ void ui_printer_info_cards_refresh(lv_obj_t *printer_panel,
     }
 
     int percent = printer_controller_progress_percent(printer_progress);
-    if (cards->progress_bar)
-        lv_bar_set_value(cards->progress_bar, percent < 0 ? 0 : percent, LV_ANIM_OFF);
+    ui_value_set_bar(cards->progress_bar, percent < 0 ? 0 : percent);
     char pair[20];
     ui_format_temperature_pair(pair, sizeof(pair), printer_nozzle_temp, printer_nozzle_target);
     if (cards->studio)

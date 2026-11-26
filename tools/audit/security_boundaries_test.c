@@ -140,15 +140,15 @@ int main(int argc,char **argv){
  const char *valid_json="{\"text\":\"[[[\\\"{\\\\}\"}\r\n ";bounded=parse_backup_document(valid_json,strlen(valid_json));assert(bounded);cJSON_Delete(bounded);
  const char *names[]={"models/test.gcode","quote\".gcode","back\\slash.gcode","line\nfeed\t.gcode","a\",\"filename\":\"other.gcode","unicode-\xc3\xa9.gcode"};
  for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){
-  assert(moonraker_start_print_file("p",7125,"key",names[i],NULL,NULL));
+  assert(moonraker_start_print_file("p",7125,"key",names[i],NULL,NULL,NULL));
   cJSON *j=cJSON_Parse(wire);assert(j);cJSON *name=cJSON_GetObjectItemCaseSensitive(j,"filename");assert(name&&!strcmp(name->valuestring,names[i])&&!name->next);cJSON_Delete(j);
  }
  before=initializations;char long_name[400];memset(long_name,'a',399);long_name[399]=0;
- assert(!moonraker_start_print_file("p",7125,NULL,long_name,NULL,NULL)&&initializations==before);
- before=requests;shared=false;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL)&&requests==before);shared=true;
- status=302;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL));
- status=401;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL));status=200;
- init_ok=false;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL));
+ assert(!moonraker_start_print_file("p",7125,NULL,long_name,NULL,NULL,NULL)&&initializations==before);
+ before=requests;shared=false;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL,NULL)&&requests==before);shared=true;
+ status=302;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL,NULL));
+ status=401;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL,NULL));status=200;
+ init_ok=false;assert(!moonraker_start_print_file("p",7125,NULL,"test",NULL,NULL,NULL));
  uint8_t byte=0,*out=NULL;size_t out_size=0;char message[100];
  assert(size_guard(&byte,1,&out,&out_size,message,sizeof(message)));
  assert(size_guard(&byte,(size_t)UINT32_MAX-57,&out,&out_size,message,sizeof(message)));

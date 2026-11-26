@@ -1,3 +1,4 @@
+#include "ui_value_update.h"
 #include "ui_button_press.h"
 /*
  * Theme B: Operator
@@ -131,7 +132,7 @@ static void apply_label(
         return;
     }
 
-    lv_obj_set_style_text_color(obj, color, 0);
+    ui_value_set_color(obj, color, 0);
 }
 
 static void apply_font(

@@ -1,52 +1,17 @@
-#include "moonraker_file_metadata.h"
 #include "thumbnail_session.h"
 
-#include <stdio.h>
-#include "moonraker_config_controller.h"
-#include <string.h>
 
 #include "esp_err.h"
-#include "esp_heap_caps.h"
-#include "esp_attr.h"
 #include "esp_log.h"
 #include "nvs.h"
 
-#include "moonraker.h"
-#include "printer_files.h"
 #include "thumbnail_manager.h"
 
 static const char *TAG = "thumbnail_session";
 
 static char s_selected_file[160] = "";
 static char s_selected_thumbnail_path[192] = "";
-#define METADATA_BODY_SIZE 8192
-static char *s_metadata_body = NULL;
 static char s_metadata_info[1024] = "";
-
-static bool ensure_metadata_body(void)
-{
-    if (s_metadata_body) return true;
-
-    s_metadata_body = heap_caps_calloc(
-        1,
-        METADATA_BODY_SIZE,
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-
-    if (!s_metadata_body) {
-        s_metadata_body = heap_caps_calloc(
-            1,
-            METADATA_BODY_SIZE,
-            MALLOC_CAP_8BIT);
-    }
-
-    if (!s_metadata_body) {
-        ESP_LOGE(TAG, "Metadata buffer allocation failed");
-        return false;
-    }
-
-    return true;
-}
-
 
 char *thumbnail_session_selected_file(void)
 {
@@ -88,81 +53,10 @@ void thumbnail_session_clear_thumbnail_path(void)
     s_selected_thumbnail_path[0] = '\0';
 }
 
-bool thumbnail_session_build_metadata(
-    const char *moonraker_host,
-    int moonraker_port,
-    const char *api_key,
-    const char *file,
-    char *out,
-    size_t out_size)
-{
-    if (!file || !file[0] || strlen(file) >= sizeof(s_selected_file) || !out || out_size == 0) {
-        return false;
-    }
-
-    uint32_t generation = moonraker_config_generation();
-    char encoded[sizeof(s_selected_file) * 3];
-    thumbnail_manager_url_encode(file, encoded, sizeof(encoded));
-
-    if (!ensure_metadata_body()) {
-        snprintf(out, out_size, "Metadata buffer unavailable");
-        return false;
-    }
-
-    memset(s_metadata_body, 0, METADATA_BODY_SIZE);
-    s_selected_thumbnail_path[0] = '\0';
-
-    int http_code = 0;
-    esp_err_t error = ESP_FAIL;
-
-    if (!moonraker_fetch_file_metadata(
-            moonraker_host,
-            moonraker_port,
-            api_key,
-            encoded,
-            s_metadata_body,
-            METADATA_BODY_SIZE,
-            &http_code,
-            &error)) {
-        snprintf(out,
-                 out_size,
-                 "File:\\n%.150s\\n\\nMetadata failed\\nHTTP %d\\n%s",
-                 file,
-                 http_code,
-                 esp_err_to_name(error));
-        return false;
-    }
-
-    if (!printer_files_build_metadata_text(
-            file,
-            s_metadata_body,
-            s_selected_thumbnail_path,
-            sizeof(s_selected_thumbnail_path),
-            out,
-            out_size)) {
-        snprintf(out,
-                 out_size,
-                 "File:\\n%.150s\\n\\nMetadata parse failed",
-                 file);
-        return false;
-    }
-
-    if (generation != moonraker_config_generation()) {
-        s_selected_thumbnail_path[0] = 0;
-        return false;
-    }
-    return true;
-}
-
-
 void thumbnail_session_clear_png_buffer(void)
 {
     thumbnail_manager_mark_pending();
     thumbnail_manager_clear_png();
-
-    memset(thumbnail_manager_image_dsc(),
-           0,
-           sizeof(*thumbnail_manager_image_dsc()));
 }
 
 void thumbnail_session_free_thumbnail(void)

@@ -43,7 +43,16 @@ bool console_controller_get(size_t i,console_entry_t *e){if(i>=entries)return fa
  }e->type=i%2?CONSOLE_ENTRY_ERROR:CONSOLE_ENTRY_RESPONSE;snprintf(e->message,sizeof(e->message),"Message %u%.170s",e->sequence,long_messages?" | LONG TOKEN ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 followed by a complete multiline response that must wrap and remain readable at large text sizes.":"");return true;}
 size_t console_controller_window(uint32_t *newest){*newest=console_controller_latest_sequence();return entries;}
 static bool add_during_read;
+static bool console_touch_down;
+static lv_point_t console_touch;
+static void read_console_touch(lv_indev_t *input,lv_indev_data_t *data)
+{
+ (void)input;data->state=console_touch_down?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;
+ data->point=console_touch;
+}
+static unsigned sequence_reads;
 bool console_controller_get_sequence(uint32_t seq,console_entry_t *e){
+ sequence_reads++;
  if(add_during_read){add_during_read=false;++sequence;}
  return seq && console_controller_get(console_sequence_distance(console_controller_latest_sequence(),seq),e);
 }
@@ -218,6 +227,36 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
  assert(s_row_sequence[0]==2&&s_row_sequence[CONSOLE_LOG_CAPACITY-2]==CONSOLE_LOG_CAPACITY);
  refresh_timer_cb(NULL);
  assert(s_row_sequence[0]==2&&s_row_sequence[CONSOLE_LOG_CAPACITY-1]==CONSOLE_LOG_CAPACITY+1);
+ lv_obj_t *survivor=s_rows->rows[40];
+ uint32_t survivor_id=s_row_sequence[40];
+ unsigned reads=sequence_reads;
+ sequence+=3;refresh_timer_cb(NULL);
+ assert(sequence_reads==reads+3);
+ assert(s_rows->rows[37]==survivor && s_row_sequence[37]==survivor_id);
+ assert(s_visible_count==CONSOLE_LOG_CAPACITY && s_row_sequence[CONSOLE_LOG_CAPACITY-1]==sequence);
+ /* Filtered live rows must append in order despite previously hidden labels. */
+ s_filter=CONSOLE_FILTER_ERRORS;rebuild_output();
+ reads=sequence_reads;sequence+=2;refresh_timer_cb(NULL);
+ assert(sequence_reads==reads+2);
+ for(size_t j=1;j<s_visible_count;j++){
+  assert(s_row_sequence[j]>s_row_sequence[j-1]);
+  assert(lv_obj_get_index(s_rows->rows[j])>lv_obj_get_index(s_rows->rows[j-1]));
+ }
+ s_filter=CONSOLE_FILTER_ALL;rebuild_output();
+ lv_obj_scroll_to_y(s_output,100,LV_ANIM_OFF);lv_obj_update_layout(s_output);
+ lv_obj_get_coords(s_output,&vp);
+ lv_indev_t *touch=lv_indev_create();lv_indev_set_type(touch,LV_INDEV_TYPE_POINTER);
+ lv_indev_set_read_cb(touch,read_console_touch);lv_indev_set_scroll_limit(touch,2);
+ lv_indev_set_scroll_throw(touch,0);
+ console_touch=(lv_point_t){(vp.x1+vp.x2)/2,vp.y2-5};console_touch_down=true;
+ lv_indev_read(touch);
+ for(int step=0;step<4;step++){console_touch.y-=8;lv_indev_read(touch);}
+ assert(lv_obj_is_scrolling(s_output));
+ reads=sequence_reads;sequence++;refresh_timer_cb(NULL);
+ assert(sequence_reads==reads&&s_rendered_sequence==sequence-1);
+ console_touch_down=false;lv_indev_read(touch);
+ lv_anim_delete(touch,NULL);lv_indev_delete(touch);
+ refresh_timer_cb(NULL);assert(sequence_reads==reads+1&&s_rendered_sequence==sequence);
 
  temperature_rows=true;entries=3;sequence+=3;rebuild_output();
  assert(!strcmp(lv_label_get_text(s_filter_count),"3 / 3"));

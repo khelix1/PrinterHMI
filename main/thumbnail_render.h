@@ -22,3 +22,14 @@ bool thumbnail_render_to_rgb565_fit(const lv_image_dsc_t *image,
  */
 bool thumbnail_render_to_rgb565_aspect(const lv_image_dsc_t *image,
     uint16_t *destination, int max_width, int max_height, int *width, int *height);
+
+#if LV_USE_LODEPNG
+bool thumbnail_render_is_png(const uint8_t *data, size_t size);
+/* PNG-only worker path. Requires initialized LVGL draw buffer handlers and a
+ * thread-safe allocator; it does not access the display or image cache. */
+bool thumbnail_render_png_rgb565_aspect(const uint8_t *data, size_t size,
+    uint16_t *destination, int max_width, int max_height, int *width, int *height);
+/* Same worker path with the full, centered, black-padded output canvas. */
+bool thumbnail_render_png_rgb565_fit(const uint8_t *data, size_t size,
+    uint16_t *destination, int width, int height);
+#endif

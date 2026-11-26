@@ -6,6 +6,7 @@
 #include "ui_thumbnail.h"
 #include "thumbnail_render.h"
 #include "ui_widgets.h"
+#include "ui_value_update.h"
 #include "esp_heap_caps.h"
 #include <string.h>
 #include <stdio.h>
@@ -395,19 +396,23 @@ void ui_active_print_set(lv_obj_t *panel,const char *layer,const char *elapsed,c
 {
     active_print_ctx_t *ctx=active_begin(panel);if(!ctx)return;
     uint32_t epoch=ctx->epoch;
+    char buf[128];
     if(ctx->remaining){
-        if(ctx->footer)lv_label_set_text_fmt(ctx->footer,"Layer %s",layer?layer:"--/--");
+        if(ctx->footer){
+            snprintf(buf,sizeof(buf),"Layer %s",layer?layer:"--/--");
+            ui_value_set_text(ctx->footer,buf);
+        }
         if(!active_current(ctx,epoch))goto finished;
-        lv_label_set_text_fmt(ctx->remaining,"%s elapsed  •  %s",elapsed?elapsed:"--:--",remaining?remaining:"REM --:--");
+        snprintf(buf,sizeof(buf),"%s elapsed  •  %s",elapsed?elapsed:"--:--",remaining?remaining:"REM --:--");
+        ui_value_set_text(ctx->remaining,buf);
         if(active_current(ctx,epoch))ui_text_fit_single_line(ctx->remaining,UI_FONT_BODY);
     }else if(ctx->footer){
-        char buf[128];
         if (ui_theme_get_active() == UI_THEME_OPERATOR) {
             snprintf(buf,sizeof(buf),"Layer %s\n%s elapsed  |  %s",layer?layer:"--/--",elapsed?elapsed:"--:--",remaining?remaining:"REM --:--");
         } else {
             snprintf(buf,sizeof(buf),"LAYER %s    ELAPSED %s    %s",layer?layer:"--/--",elapsed?elapsed:"--:--",remaining?remaining:"REM --:--");
         }
-        lv_label_set_text(ctx->footer,buf);
+        ui_value_set_text(ctx->footer,buf);
     }
 finished:active_end(ctx);
 }

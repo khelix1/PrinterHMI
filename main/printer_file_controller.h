@@ -17,4 +17,5 @@ bool printer_file_controller_start_file(
     const char *api_key,
     const char *filename,
     char *status_text,
-    size_t status_text_size);
+    size_t status_text_size,
+    bool *outcome_uncertain);

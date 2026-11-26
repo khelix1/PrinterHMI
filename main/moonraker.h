@@ -315,7 +315,7 @@ bool moonraker_start_print_file(const char *host,
                                 const char *api_key,
                                 const char *filename,
                                 int *http_code,
-                                esp_err_t *err_out);
+                                esp_err_t *err_out, bool *outcome_uncertain);
 
 
 bool moonraker_fetch_thumbnail_encoded(const char *host,

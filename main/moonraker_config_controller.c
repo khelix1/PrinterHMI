@@ -24,6 +24,10 @@ static moonraker_profile_t
 
 static uint32_t s_connection_revision[MOONRAKER_CONFIG_MAX_PROFILES];
 
+/* Non-secret lifetime of a slot's saved previews; zero is the legacy
+ * lifetime. UINT32_MAX disables disk previews if the key is unreadable. */
+static uint32_t s_preview_scope[MOONRAKER_CONFIG_MAX_PROFILES];
+
 static void advance_connection_revision(int index)
 {
     __atomic_add_fetch(&s_connection_revision[index], 1u, __ATOMIC_RELEASE);
@@ -381,7 +385,7 @@ static esp_err_t persist_profile(
 }
 
 
-static bool persist_collection_with_new_slot(int new_slot)
+static bool persist_collection_with_new_slot(int new_slot, unsigned connection_changes)
 {
     if (!s_storage_readable) {
         ESP_LOGE(TAG, "Profile save refused: saved collection was not fully readable");
@@ -412,7 +416,21 @@ static bool persist_collection_with_new_slot(int new_slot)
 
     /* Retire stale camera metadata before publishing a reused slot.
      * A failed cleanup must leave the slot unavailable for a new printer. */
-    if (new_slot >= 0) error = camera_catalog_erase_slot_metadata(handle, new_slot);
+    if (error == ESP_OK && new_slot >= 0) error = camera_catalog_erase_slot_metadata(handle, new_slot);
+    uint32_t scopes[MOONRAKER_CONFIG_MAX_PROFILES];
+    memcpy(scopes, s_preview_scope, sizeof(scopes));
+    /* NVS may persist individual keys before the final commit. Retire old
+     * previews before writing connection fields, never the other way around. */
+    for (int i = 0; error == ESP_OK && i < MOONRAKER_CONFIG_MAX_PROFILES; ++i) {
+        if (!(connection_changes & (1u << i))) continue;
+        char key[16];
+        profile_key(key, sizeof(key), i, "pv");
+        if (scopes[i] == UINT32_MAX) continue;
+        int32_t next = (int32_t)scopes[i] + 1;
+        error = nvs_set_i32(handle, key, next);
+        scopes[i] = next == INT32_MAX ? UINT32_MAX : (uint32_t)next;
+    }
+
     if (error == ESP_OK) {
         error = nvs_set_u8(handle, MOONRAKER_SCHEMA_KEY, MOONRAKER_SCHEMA_VALUE);
     }
@@ -472,13 +490,14 @@ static bool persist_collection_with_new_slot(int new_slot)
         return false;
     }
 
+    memcpy(s_preview_scope, scopes, sizeof(scopes));
     return true;
 }
 
 
 static bool persist_collection(void)
 {
-    return persist_collection_with_new_slot(-1);
+    return persist_collection_with_new_slot(-1, 0);
 }
 
 
@@ -497,6 +516,12 @@ static esp_err_t read_profile_text(nvs_handle_t handle, const char *key,
 static bool load_profile(nvs_handle_t handle, int profile_index)
 {
     char key[16];
+    int32_t preview_scope = 0;
+    profile_key(key, sizeof(key), profile_index, "pv");
+    esp_err_t preview_error = nvs_get_i32(handle, key, &preview_scope);
+    s_preview_scope[profile_index] = preview_error == ESP_ERR_NVS_NOT_FOUND ? 0 :
+        (preview_error == ESP_OK && preview_scope > 0 && preview_scope < INT32_MAX ?
+            (uint32_t)preview_scope : UINT32_MAX);
     uint8_t configured = 0;
     profile_key(key, sizeof(key), profile_index, "used");
     esp_err_t error = nvs_get_u8(handle, key, &configured);
@@ -610,6 +635,7 @@ static bool migrate_legacy_config(
 
 bool moonraker_config_load(void)
 {
+    memset(s_preview_scope, 0, sizeof(s_preview_scope));
     s_storage_readable = true;
     install_default_profile();
 
@@ -792,6 +818,11 @@ const moonraker_profile_t *moonraker_config_profile(
 }
 
 
+uint32_t moonraker_config_preview_scope(int index)
+{
+    return valid_profile_index(index) ? s_preview_scope[index] : UINT32_MAX;
+}
+
 bool moonraker_config_select_profile(
     int profile_index)
 {
@@ -891,7 +922,8 @@ bool moonraker_config_save_profile(
     s_profiles[profile_index] =
         updated;
 
-    if (!persist_collection_with_new_slot(previous.configured ? -1 : profile_index)) {
+    unsigned preview_changes = same_connection(&previous, &updated) ? 0 : (1u << profile_index);
+    if (!persist_collection_with_new_slot(previous.configured ? -1 : profile_index, preview_changes)) {
         s_profiles[profile_index] =
             previous;
 
@@ -923,7 +955,10 @@ bool moonraker_config_set_transport_security(int profile_index, bool secure)
     if (s_profiles[profile_index].secure_transport == secure) return true;
     bool previous = s_profiles[profile_index].secure_transport;
     s_profiles[profile_index].secure_transport = secure;
-    if (!persist_collection()) { s_profiles[profile_index].secure_transport = previous; return false; }
+    if (!persist_collection_with_new_slot(-1, 1u << profile_index)) {
+        s_profiles[profile_index].secure_transport = previous;
+        return false;
+    }
     advance_connection_revision(profile_index);
     if (profile_index == s_active_profile) advance_configuration_generation();
     return true;
@@ -966,7 +1001,11 @@ bool moonraker_config_delete_profile(
             next_active;
     }
 
-    if (!persist_collection()) {
+    unsigned preview_changes = 0;
+    for (int i = 0; i < MOONRAKER_CONFIG_MAX_PROFILES; ++i) {
+        if (!same_connection(&previous_profiles[i], &s_profiles[i])) preview_changes |= 1u << i;
+    }
+    if (!persist_collection_with_new_slot(-1, preview_changes)) {
         memcpy(
             s_profiles,
             previous_profiles,
@@ -1053,7 +1092,11 @@ bool moonraker_config_replace_profiles(
 
     bool previous_readable = s_storage_readable;
     s_storage_readable = true;
-    if (!persist_collection()) {
+    unsigned preview_changes = 0;
+    for (int i = 0; i < MOONRAKER_CONFIG_MAX_PROFILES; ++i) {
+        if (!same_connection(&previous_profiles[i], &s_profiles[i])) preview_changes |= 1u << i;
+    }
+    if (!persist_collection_with_new_slot(-1, preview_changes)) {
         s_storage_readable = previous_readable;
         memcpy(
             s_profiles,

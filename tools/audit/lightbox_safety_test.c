@@ -5,24 +5,31 @@
 #include <stdlib.h>
 #include <string.h>
 #include "thumbnail_render.h"
+#include "libs/lodepng/lodepng.h"
+static bool test_png_fit(const uint8_t *,size_t,uint16_t *,int,int);
 static bool test_render(const lv_image_dsc_t *,uint16_t *,int,int);
 static void test_set_src(lv_obj_t *,const void *);
 #define thumbnail_render_to_rgb565_fit test_render
+#define thumbnail_render_png_rgb565_fit test_png_fit
 #define lv_image_set_src test_set_src
 #include "ui_preview_lightbox.c"
 #undef thumbnail_render_to_rgb565_fit
+#undef thumbnail_render_png_rgb565_fit
 #undef lv_image_set_src
 #include "custom_theme.h"
 
 static unsigned source_boundary;
 static uint32_t generation=1;
-static unsigned queued,fetches,delays;
+static unsigned queued,fetches,delays,png_decodes;
+static unsigned char *fixture_png;
+static size_t fixture_size;
+static bool display_locked,use_png;
 static bool fail_memory,fail_queue,fail_task,fail_fetch,fail_lock;
 static unsigned receive_count;
 static size_t owned_bytes;
 static fullscreen_job_t queued_job;
 static jmp_buf worker_end;
-static void (*host_hook)(void),(*key_hook)(void),(*port_hook)(void),(*queue_hook)(void),(*task_hook)(void),(*fetch_hook)(void),(*render_hook)(void);
+static void (*host_hook)(void),(*key_hook)(void),(*port_hook)(void),(*queue_hook)(void),(*task_hook)(void),(*fetch_hook)(void),(*render_hook)(void),(*download_hook)(void);
 static uint16_t source_pixels[4]={0x1234,0x1234,0x1234,0x1234};
 static lv_image_dsc_t source={.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,.w=2,.h=2,.stride=4},.data_size=8,.data=(uint8_t*)source_pixels};
 static void hook(void (**slot)(void)){if(*slot){void(*callback)(void)=*slot;*slot=NULL;callback();}}
@@ -40,8 +47,8 @@ typedef struct {size_t bytes;max_align_t alignment;} allocation_t;
 void *heap_caps_malloc(size_t size,uint32_t caps){assert(caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(fail_memory)return NULL;allocation_t*a=malloc(sizeof(*a)+size);assert(a);a->bytes=size;owned_bytes+=size;return a+1;}
 void *heap_caps_calloc(size_t n,size_t size,uint32_t caps){void*p=heap_caps_malloc(n*size,caps);if(p)memset(p,0,n*size);return p;}
 void heap_caps_free(void *p){if(!p)return;allocation_t*a=(allocation_t*)p-1;assert(owned_bytes>=a->bytes);owned_bytes-=a->bytes;free(a);}
-bool bsp_display_lock(unsigned timeout){assert(timeout==1000||timeout==2500);return !fail_lock;}
-void bsp_display_unlock(void){}
+bool bsp_display_lock(unsigned timeout){assert(timeout==1000||timeout==2500);assert(!display_locked);return (display_locked=!fail_lock);}
+void bsp_display_unlock(void){assert(display_locked);display_locked=false;}
 QueueHandle_t xQueueCreate(unsigned count,size_t size){assert(count==1&&size==sizeof(fullscreen_job_t));hook(&queue_hook);return fail_queue?NULL:(void*)1;}
 int xQueueOverwrite(QueueHandle_t queue,const void *job){assert(queue==(void*)1);queued++;queued_job=*(const fullscreen_job_t*)job;return pdTRUE;}
 int xQueueReceive(QueueHandle_t queue,void *job,unsigned timeout){assert(queue==(void*)1&&timeout==portMAX_DELAY);if(receive_count++)longjmp(worker_end,1);*(fullscreen_job_t*)job=queued_job;return pdTRUE;}
@@ -51,8 +58,14 @@ void thumbnail_manager_url_encode(const char *in,char *out,size_t n){snprintf(ou
 bool moonraker_fetch_file_metadata(const char*host,int port,const char*key,const char*file,char*body,size_t n,int*code,esp_err_t*error){assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(key,"test-key")&&!strcmp(file,"part.gcode"));fetches++;snprintf(body,n,"metadata");*code=200;*error=ESP_OK;hook(&fetch_hook);return !fail_fetch;}
 bool moonraker_find_thumbnail_path(const char *json,const char *file,char *out,size_t n){assert(!strcmp(json,"metadata")&&!strcmp(file,"part.gcode"));snprintf(out,n,"thumb.png");return true;}
 static unsigned png_fetches;
-bool moonraker_fetch_thumbnail_encoded_with_api_key(const char*host,int port,const char*key,const char*file,uint8_t**out,size_t*n){(void)key;assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(file,"thumb.png"));png_fetches++;*n=8;*out=heap_caps_calloc(1,*n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);return *out!=NULL;}
+bool moonraker_fetch_thumbnail_encoded_with_api_key(const char*host,int port,const char*key,const char*file,uint8_t**out,size_t*n){(void)key;assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(file,"thumb.png"));png_fetches++;*n=use_png?fixture_size:8;*out=heap_caps_calloc(1,*n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);if(*out&&use_png)memcpy(*out,fixture_png,*n);hook(&download_hook);return *out!=NULL;}
 static bool test_render(const lv_image_dsc_t *image,uint16_t *out,int width,int height){bool ok;if(image->header.cf==LV_COLOR_FORMAT_RAW){for(int i=0;i<width*height;i++)out[i]=0xabcd;ok=true;}else ok=thumbnail_render_to_rgb565_fit(image,out,width,height);hook(&render_hook);return ok;}
+static bool test_png_fit(const uint8_t *png,size_t size,uint16_t *out,int w,int h)
+{
+ assert(!display_locked);png_decodes++;
+ bool ok=thumbnail_render_png_rgb565_fit(png,size,out,w,h);
+ hook(&render_hook);return ok;
+}
 bool custom_theme_color_override(uint32_t a,uint32_t b,uint32_t c,uint32_t*d){(void)a;(void)b;(void)c;(void)d;return false;}
 bool custom_theme_metric_override(int32_t a,int32_t b,int32_t c,int32_t*d){(void)a;(void)b;(void)c;(void)d;return false;}
 bool custom_theme_accent_override(uint8_t a,uint32_t*b){(void)a;(void)b;return false;}
@@ -113,14 +126,30 @@ static void checks(lv_indev_t *input)
  }
  /* Direct transfer must leave stale jobs' buffers with their caller. */
  launch(image);uint16_t *pixels=heap_caps_malloc(900*520*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);changed();assert(!fullscreen_publish(&queued_job,&pixels)&&pixels);heap_caps_free(pixels);closed();
+ /* Actual high-res PNG decode uses no display lock and keeps every edge
+  * of the source, colors, and centered black margins. */
+ use_png=true;launch(image);unsigned decodes=png_decodes;run_worker();
+ assert(png_decodes==decodes+1&&s_fullscreen_pixels&&!s_fallback_pixels);
+ assert(s_fullscreen_pixels[0]==0&&s_fullscreen_pixels[34*900]==0);
+ assert(s_fullscreen_pixels[35*900]==0xf800&&s_fullscreen_pixels[35*900+899]==0x001f);
+ assert(s_fullscreen_pixels[484*900]==0xf800&&s_fullscreen_pixels[485*900]==0);
+ closed();
+ launch(image);download_hook=reopen;decodes=png_decodes;run_worker();
+ assert(png_decodes==decodes&&s_preview_lightbox&&owned_bytes==8&&!s_fullscreen_pixels);
+ closed();
+ launch(image);render_hook=reopen;run_worker();
+ assert(png_decodes==decodes+1&&s_preview_lightbox&&owned_bytes==8&&!s_fullscreen_pixels);
+ closed();use_png=false;
  fail_memory=true;preview_lightbox_show_image(&source);assert(s_preview_lightbox&&!s_fallback_pixels);closed();fail_memory=false;
  lv_obj_delete(image);
 }
 int main(void)
 {
- lv_init();lv_display_t *display=lv_display_create(1024,600);lv_indev_t *input=lv_indev_create();lv_indev_set_type(input,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(input,read_touch);
+ lv_init();const unsigned char rgba[]={255,0,0,255,0,0,255,255};
+ assert(!lodepng_encode32(&fixture_png,&fixture_size,rgba,2,1));
+ lv_display_t *display=lv_display_create(1024,600);lv_indev_t *input=lv_indev_create();lv_indev_set_type(input,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(input,read_touch);
  for(int theme=0;theme<5;theme++)for(int density=0;density<3;density++)for(int large=0;large<2;large++){
   ui_theme_set_active((ui_theme_id_t)theme);ui_theme_set_density((ui_density_id_t)density);ui_theme_set_accessibility((ui_accessibility_t){.large_text=large});checks(input);
  }
- lv_indev_delete(input);lv_display_delete(display);lv_deinit();puts("PASS: fullscreen native taps, owned action/field retirement, aliased snapshots, replacement cleanup, guarded queue launch, actual worker success/retry/stale render publication and bounded buffer cleanup across five themes/densities/text sizes");
+ lv_indev_delete(input);lv_display_delete(display);lv_free(fixture_png);lv_deinit();puts("PASS: fullscreen native taps, owned action/field retirement, aliased snapshots, replacement cleanup, guarded queue launch, actual worker success/retry/stale render publication and bounded buffer cleanup across five themes/densities/text sizes");
 }

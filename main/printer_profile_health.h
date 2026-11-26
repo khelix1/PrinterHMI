@@ -20,6 +20,17 @@ bool printer_profile_health_get(
 
 #define PRINTER_PROFILE_HEALTH_STATE_LENGTH 32
 
+#define PRINTER_PROFILE_HEALTH_FILE_LENGTH 160
+typedef struct {
+    bool known, online, fresh;
+    char state[PRINTER_PROFILE_HEALTH_STATE_LENGTH];
+    char file[PRINTER_PROFILE_HEALTH_FILE_LENGTH];
+} printer_profile_health_view_t;
+
+/* State, job and freshness belong to the same observation. */
+void printer_profile_health_view(int profile_index, int64_t maximum_age_us,
+    printer_profile_health_view_t *out);
+
 /* Updated by the combined inactive-printer status/preview worker. */
 void printer_profile_health_set(
     int profile_index,
@@ -31,7 +42,7 @@ void printer_profile_health_set_live_state(
     int profile_index,
     bool known,
     bool online,
-    const char *printer_state);
+    const char *printer_state, const char *file);
 
 bool printer_profile_health_get_live_state(
     int profile_index,
@@ -44,10 +55,10 @@ bool printer_profile_health_live_state_fresh(
 
 /* Reports one serialized inactive-worker result. Failed requests require
  * confirmation before changing an already-online profile to OFFLINE. */
-void printer_profile_health_report_live_state(
-    int profile_index,
-    bool online,
-    const char *printer_state);
+/* Returns true when an accepted online observation changes the job path. */
+bool printer_profile_health_report_live_state(int profile_index,
+    uint32_t connection_revision, bool online, const char *printer_state,
+    const char *file);
 
 /* Indicates a reachable Moonraker endpoint while Klipper is starting. */
 void printer_profile_health_set_verifying(int profile_index);

@@ -45,7 +45,8 @@ void moonraker_state_publish_demo(const moonraker_state_t *s,
   published_filament = *f;
 }
 void printer_profile_health_set_live_state(int i, bool known, bool online,
-                                           const char *s) {
+                                           const char *s, const char *file) {
+  (void)file;
   (void)i;
   (void)known;
   (void)online;
@@ -171,7 +172,7 @@ static void live(void) {
   char body[32]="live";int code=0;esp_err_t error=ESP_FAIL;uint8_t *png=NULL;size_t png_size=0;
   assert(!moonraker_fetch_file_metadata("real.invalid",7125,"","Spool+holder.gcode",body,sizeof(body),&code,&error));
   assert(!moonraker_fetch_thumbnail_encoded_quiet("real.invalid",7125,".demo/previews/0.png",&png,&png_size));
-  assert(!moonraker_start_print_file("real.invalid",7125,"","Spool holder.gcode",&code,&error));
+  assert(!moonraker_start_print_file("real.invalid",7125,"","Spool holder.gcode",&code,&error,NULL));
   assert(!moonraker_live_websocket_connected());assert(!moonraker_live_websocket_request_endstops(0));
   assert(demo_transport_live_calls==5); /* Live suffix spies ran, never the sample routes. */
 }
@@ -379,18 +380,18 @@ static void files(void) {
   fail_alloc = false;
   assert(demo_printer_scenario("idle"));
   assert(!moonraker_start_print_file("demo.invalid", 7125, "", "unknown.gcode",
-                                     &code, &error) &&
+                                     &code, &error,NULL) &&
          code == 404);
   assert(moonraker_start_print_file("demo.invalid", 7125, "",
                                     "Calibration/Calibration cube.gcode", &code,
-                                    &error) &&
+                                    &error,NULL) &&
          code == 200);
   assert(
       !strcmp(published.printer_file, "Calibration/Calibration cube.gcode") &&
       published.progress == 0 && published.nozzle_target == 210 &&
       published.total_layer == 100);
   assert(!moonraker_start_print_file("demo.invalid", 7125, "", "Bracket.gcode",
-                                     &code, &error) &&
+                                     &code, &error,NULL) &&
          code == 409);
   assert(!demo_printer_command("SDCARD_PRINT_FILE FILENAME=\"Bracket.gcode\""));
   assert(demo_printer_command("CANCEL_PRINT"));

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "files_preview_identity.h"
+
 #include <stddef.h>
 #include <stdbool.h>
 
@@ -19,7 +21,8 @@ bool printer_files_build_metadata_text(const char *file,
                                        char *thumbnail_path,
                                        size_t thumbnail_path_sz,
                                        char *out,
-                                       size_t out_sz);
+                                       size_t out_sz,
+                                       files_preview_revision_t *revision);
 
 /* Returns entry count, or -1 for malformed/unsupported list input. */
 int printer_files_parse_entries(const char *body,

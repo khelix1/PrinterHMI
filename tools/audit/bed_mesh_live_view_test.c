@@ -58,9 +58,13 @@ int main(void){
   available=true;unsigned before=renders;lv_tick_inc(260);lv_timer_handler();assert(s.mesh.valid&&renders==before+1&&strstr(lv_label_get_text(s.stats),"printing_mesh")&&!strstr(lv_label_get_text(s.stats),"wait"));assert(lv_label_get_text(s.metrics)[0]);
   before=renders;lv_tick_inc(260);lv_timer_handler();assert(renders==before);fixture[4]+=.01f;lv_tick_inc(260);lv_timer_handler();assert(renders==before+1&&s.values[4]==fixture[4]);calibrate_cb(NULL);confirm_calibrate_cb(NULL);assert(!s.calibrate_confirm&&sends==sent);
   strcpy(live.printer_state,"paused");mesh_connection_refresh(NULL);assert(s.mesh.valid&&strstr(lv_label_get_text(s.stats),"printing_mesh"));calibrate_cb(NULL);assert(!s.calibrate_confirm&&sends==sent);
-  strcpy(live.printer_state,"ready");mesh_connection_refresh(NULL);assert(!lv_obj_has_state(s.calibrate_button,LV_STATE_DISABLED));calibrate_cb(NULL);assert(s.calibrate_confirm);strcpy(live.printer_state,"printing");confirm_calibrate_cb(NULL);assert(sends==sent);close_calibrate_confirm_cb(NULL);
+  strcpy(live.printer_state,"ready");mesh_connection_refresh(NULL);assert(!lv_obj_has_state(s.calibrate_button,LV_STATE_DISABLED));calibrate_cb(NULL);assert(s.calibrate_confirm);strcpy(live.printer_state,"printing");confirm_calibrate_cb(NULL);assert(sends==sent&&lv_obj_has_state(s.calibrate_start,LV_STATE_DISABLED));
+  assert(strstr(lv_label_get_text(s.calibrate_feedback),"Printing"));
+  strcpy(live.printer_state,"ready");mesh_connection_refresh(NULL);
+  assert(!lv_obj_has_state(s.calibrate_start,LV_STATE_DISABLED)&&!strcmp(lv_label_get_text(s.calibrate_feedback),calibration_ready));
+  close_calibrate_confirm_cb(NULL);
   live.moonraker_ok=false;mesh_connection_refresh(NULL);assert(s.mesh.valid&&!strncmp(lv_label_get_text(s.stats),"Printer offline. Last reported mesh",35));live.moonraker_ok=true;
-  generation++;before=renders;fixture[4]+=.01f;mesh_connection_refresh(NULL);assert(renders==before&&strstr(lv_label_get_text(s.stats),"Printer changed")&&lv_obj_has_state(s.calibrate_button,LV_STATE_DISABLED));ui_bed_mesh_close();assert(!s.popup&&!s.values&&!s.buf&&!s.connection_timer);lv_obj_clean(lv_layer_top());
+  generation++;before=renders;fixture[4]+=.01f;ui_bed_mesh_refresh();assert(renders==before);mesh_connection_refresh(NULL);assert(renders==before&&strstr(lv_label_get_text(s.stats),"Printer changed")&&lv_obj_has_state(s.calibrate_button,LV_STATE_DISABLED));ui_bed_mesh_close();assert(!s.popup&&!s.values&&!s.buf&&!s.connection_timer);lv_obj_clean(lv_layer_top());
  }
  unsigned sent=sends, opened=profiles_opened;
  strcpy(live.printer_state,"ready");

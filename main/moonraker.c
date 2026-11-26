@@ -1913,8 +1913,9 @@ bool moonraker_start_print_file(const char *host,
                                 const char *api_key,
                                 const char *filename,
                                 int *http_code,
-                                esp_err_t *err_out)
+                                esp_err_t *err_out, bool *outcome_uncertain)
 {
+    if (outcome_uncertain) *outcome_uncertain = false;
 #ifdef PRINTERHMI_DEMO_RUNTIME
     if(demo_mode_enabled()) {
         bool known=demo_files_find(filename)!=NULL;bool ok=known && demo_printer_start_file(filename);
@@ -1988,6 +1989,9 @@ bool moonraker_start_print_file(const char *host,
     int code = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
 
+    /* A transport error after submission cannot prove that Moonraker
+     * did not receive and act on the POST. Never retry it automatically. */
+    if (outcome_uncertain) *outcome_uncertain = err != ESP_OK || code < 100 || code >= 500;
     if (http_code) *http_code = code;
     if (err_out) *err_out = err;
 

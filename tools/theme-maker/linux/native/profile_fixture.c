@@ -43,3 +43,20 @@ bool printer_profile_health_get(int p,bool *known){const moonraker_profile_t *pr
 void printer_profile_health_set(int p,bool known,bool online){(void)p;(void)known;(void)online;}
 bool printer_profile_health_get_live_state(int p,char *out,size_t size){const moonraker_profile_t *profile=moonraker_config_profile(p);if(!profile||!profile->configured)return false;moonraker_state_t state;host_profile_state(p,&state);snprintf(out,size,"%s",state.printer_state);return true;}
 bool printer_profile_health_live_state_fresh(int p,int64_t age){(void)age;const moonraker_profile_t *profile=moonraker_config_profile(p);return profile&&profile->configured&&host_network_online();}
+
+
+void printer_profile_health_view(int p,int64_t maximum_age_us,printer_profile_health_view_t *out)
+{
+    if(!out)return;
+    *out=(printer_profile_health_view_t){0};
+    const moonraker_profile_t *profile=moonraker_config_profile(p);
+    if(!profile||!profile->configured)return;
+    moonraker_state_t state;
+    host_profile_state(p,&state);
+    out->known=true;
+    out->online=host_network_online();
+    out->fresh=out->online&&maximum_age_us>=0;
+    snprintf(out->state,sizeof(out->state),"%.31s",state.printer_state);
+    size_t len=strlen(state.printer_file);
+    if(len<sizeof(out->file))memcpy(out->file,state.printer_file,len+1);
+}

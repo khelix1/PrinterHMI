@@ -106,45 +106,24 @@ void operator_event_log_add(
 }
 
 
-size_t operator_event_log_count(void)
+bool operator_event_log_snapshot(operator_event_t rows[OPERATOR_EVENT_LOG_CAPACITY],
+    size_t known_count, uint32_t known_latest, size_t *count)
 {
-    size_t count;
-
+    if (!rows || !count) return false;
     portENTER_CRITICAL(&s_lock);
-    count = s_count;
-    portEXIT_CRITICAL(&s_lock);
-
-    return count;
-}
-
-
-bool operator_event_log_get(
-    size_t newest_index,
-    operator_event_t *out)
-{
-    if (!s_events || !out) {
-        return false;
+    size_t size = s_events ? s_count : 0;
+    uint32_t latest = size
+        ? s_events[(s_head + size - 1) % OPERATOR_EVENT_LOG_CAPACITY].sequence : 0;
+    bool changed = size != known_count || latest != known_latest;
+    if (changed && size) {
+        size_t first = OPERATOR_EVENT_LOG_CAPACITY - s_head;
+        if (first > size) first = size;
+        memcpy(rows, s_events + s_head, first * sizeof(*rows));
+        if (first < size) memcpy(rows + first, s_events, (size - first) * sizeof(*rows));
     }
-
-    bool found = false;
-
-    portENTER_CRITICAL(&s_lock);
-
-    if (newest_index < s_count) {
-        size_t chronological_index =
-            s_count - 1 - newest_index;
-
-        size_t physical_index =
-            (s_head + chronological_index) %
-            OPERATOR_EVENT_LOG_CAPACITY;
-
-        *out = s_events[physical_index];
-        found = true;
-    }
-
+    *count = size;
     portEXIT_CRITICAL(&s_lock);
-
-    return found;
+    return changed;
 }
 
 

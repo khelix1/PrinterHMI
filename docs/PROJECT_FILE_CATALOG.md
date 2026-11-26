@@ -1,6 +1,6 @@
 # Project file catalog
 
-This catalog reflects the v7.3.164-dev source list in `main/CMakeLists.txt`. Update it
+This catalog reflects the v7.3.185-dev source list in `main/CMakeLists.txt`. Update it
 when ownership or build membership changes.
 
 ## Application coordinator
@@ -94,7 +94,7 @@ when ownership or build membership changes.
 | `files_row_preview`, `file_detail_loader` | Bounded PSRAM row previews with display-locked buffer transfer, and long-press detail work |
 | `files_row_rgb_cache` | Bounded revision-aware decoded Files row storage on SD |
 | `thumbnail_manager`, `thumbnail_cache_io`, `thumbnail_render` | Thumbnail download/cache state, serialized SD I/O with scoped retention, and RGB565 rendering |
-| `thumbnail_session`, `thumbnail_preview_coordinator` | Selected-file metadata, layer fallback and preview coordination |
+| `thumbnail_session`, `thumbnail_preview_coordinator`, `printer_preview_identity.h` | Selected-file state, live preview coordination and G-code path matching |
 | `ui_thumbnail`, `ui_preview_lightbox` | Shared thumbnail UI and fullscreen-owned fallback/hires image lifetime |
 
 ## Network and Moonraker

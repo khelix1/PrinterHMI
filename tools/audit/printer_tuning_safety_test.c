@@ -10,7 +10,7 @@ bool custom_theme_accent_override(uint8_t a,uint32_t *b){(void)a;(void)b;return 
 bool custom_theme_surface_opacity(uint8_t *a){(void)a;return false;}
 static moonraker_state_t live;
 static uint32_t generation=1;
-static lv_obj_t *page;
+static lv_obj_t *page,*speed,*flow,*layer,*filament;
 static unsigned sends,notes,mode,notice_mode;
 static bool accepted=true;
 static char sent[32],notice[160];
@@ -33,7 +33,7 @@ static bool send(const char *command){
  return accepted;
 }
 static void open_page(void){
- page=lv_obj_create(lv_screen_active());lv_obj_set_size(page,1024,600);lv_obj_t *speed,*flow,*layer,*filament;
+ page=lv_obj_create(lv_screen_active());lv_obj_set_size(page,1024,600);
  ui_printer_live_status_create(page,&speed,&flow,&layer,&filament,NULL,live.speed_factor,live.flow_factor,send);
  if(ui_theme_is_studio())studio_tuning_open(NULL);
 }
@@ -43,7 +43,22 @@ static void refresh(void){
 }
 static void reset(void){close_page();generation++;accepted=true;mode=notice_mode=0;s_pending_speed_factor=s_pending_flow_factor=-1;memset(s_factor_accepted,0,sizeof(s_factor_accepted));live=(moonraker_state_t){.moonraker_ok=true,.live_data_ok=true,.speed_factor=100,.flow_factor=100};strcpy(live.printer_state,"printing");open_page();}
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*p){(void)a;(void)p;lv_display_flush_ready(d);}
+static void telemetry(void){
+ reset();
+ live.toolhead_position_valid=true; live.toolhead_x=12.5;live.toolhead_y=10;live.toolhead_z=.2;
+ ui_printer_live_status_refresh(page,speed,flow,layer,filament,24,2.5,100,100,1,12,true,NULL);
+ assert(strstr(lv_label_get_text(speed),"24 mm/s")&&strstr(lv_label_get_text(flow),"2.5 mm3/s"));
+ if(ui_theme_is_studio())assert(strstr(lv_label_get_text(s_studio_position),"X 12.5"));
+ ui_printer_live_status_refresh(page,speed,flow,layer,filament,-1,NAN,100,100,1,12,true,NULL);
+ assert(strstr(lv_label_get_text(speed),"-- mm/s")&&strstr(lv_label_get_text(flow),"-- mm3/s"));
+ live.live_data_ok=false;
+ ui_printer_live_status_refresh(page,speed,flow,layer,filament,24,2.5,100,100,1,12,false,NULL);
+ assert(strstr(lv_label_get_text(speed),"-- mm/s")&&strstr(lv_label_get_text(flow),"-- mm3/s"));
+ if(ui_theme_is_studio())assert(!strcmp(lv_label_get_text(s_studio_position),"X --    Y --    Z --"));
+ close_page();
+}
 static void checks(void){
+ telemetry();
  reset();unsigned before=sends,nt=notes;accepted=false;release(s_speed_factor_slider,120);assert(sends==before+1&&notes==nt+1&&strstr(notice,"Selected value kept"));refresh();assert(lv_slider_get_value(s_speed_factor_slider)==120&&s_pending_speed_factor==120&&!s_factor_accepted[0]);
  close_page();open_page();refresh();assert(lv_slider_get_value(s_speed_factor_slider)==120);accepted=true;release(s_speed_factor_slider,120);assert(sends==before+2&&s_factor_accepted[0]&&!strcmp(sent,"M220 S120"));release(s_speed_factor_slider,120);assert(sends==before+2);
  close_page();open_page();release(s_speed_factor_slider,120);assert(sends==before+2);live.speed_factor=120;refresh();assert(s_pending_speed_factor==-1);

@@ -33,10 +33,9 @@ void operator_event_log_add(
     const char *format,
     ...);
 
-/* Events are returned newest first. */
-size_t operator_event_log_count(void);
-bool operator_event_log_get(
-    size_t newest_index,
-    operator_event_t *out);
+/* Capture one consistent oldest-first view; false means no change.
+ * Pass SIZE_MAX as known_count to force the first snapshot. */
+bool operator_event_log_snapshot(operator_event_t rows[OPERATOR_EVENT_LOG_CAPACITY],
+    size_t known_count, uint32_t known_latest, size_t *count);
 
 void operator_event_log_clear(void);

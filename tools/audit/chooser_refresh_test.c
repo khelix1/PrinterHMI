@@ -19,9 +19,9 @@ bool custom_theme_surface_opacity(uint8_t *a){(void)a;return false;}
 static moonraker_profile_t profiles[4];
 static moonraker_state_t state;
 static bool known[4],online[4],fresh[4];
-static char health[4][32];
+static char health[4][32], jobs[4][160];
 static int active;
-static bool preview_ready;
+static bool preview_ready, sibling_preview;
 static uint32_t revision,generation=1;
 static unsigned profile_reads,select_calls,manage_calls;
 static void (*read_hook)(void),(*snapshot_hook)(void),(*health_hook)(void),(*preview_hook)(void),(*select_hook)(void),(*manage_hook)(void);
@@ -31,12 +31,17 @@ static lv_image_dsc_t image={.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_
 const moonraker_profile_t *moonraker_config_profile(int i){profile_reads++;if(read_hook){void(*hook)(void)=read_hook;read_hook=NULL;hook();}return &profiles[i];}
 int moonraker_config_active_profile_index(void){return active;}
 void moonraker_state_snapshot(moonraker_state_t *out){if(snapshot_hook){void(*hook)(void)=snapshot_hook;snapshot_hook=NULL;hook();}*out=state;}
-bool printer_profile_health_get(int i,bool *out){if(health_hook){void(*hook)(void)=health_hook;health_hook=NULL;hook();}*out=known[i];return online[i];}
-bool printer_profile_health_get_live_state(int i,char *out,size_t n){snprintf(out,n,"%.31s",health[i]);return health[i][0]!=0;}
-bool printer_profile_health_live_state_fresh(int i,int64_t age){assert(age==5000000LL);return fresh[i];}
+bool printer_controller_is_live_state(const char *state){return !strcmp(state,"printing")||!strcmp(state,"paused");}
+void printer_profile_health_view(int i,int64_t age,printer_profile_health_view_t *out){
+ if(health_hook){void(*hook)(void)=health_hook;health_hook=NULL;hook();}
+ assert(age==5000000LL);
+ *out=(printer_profile_health_view_t){.known=known[i],.online=online[i],.fresh=fresh[i]};
+ memcpy(out->state,health[i],sizeof(out->state));
+ memcpy(out->file,jobs[i],sizeof(out->file));
+}
 const lv_image_dsc_t *printer_preview_cache_image(int i,const char **file,uint32_t *rev){
  if(preview_hook){void(*hook)(void)=preview_hook;preview_hook=NULL;hook();}
- if(i!=0 || !preview_ready)return NULL;
+ if(!((i==0&&preview_ready)||(i==1&&sibling_preview)))return NULL;
  *file="print.gcode";*rev=revision;return &image;
 }
 static int selected_index=-1,managed_index=-1;
@@ -111,6 +116,7 @@ static void native_card_taps(void)
  unsigned before=select_calls,managed_before=manage_calls;
  lv_obj_t *targets[]={s_cards[0].preview_box,s_cards[0].name,s_cards[0].endpoint,s_cards[0].status,s_cards[0].hint,s_cards[0].preview_icon,s_cards[0].root};
  for(unsigned i=0;i<sizeof(targets)/sizeof(targets[0]);++i){tap(targets[i]);assert(select_calls==++before&&selected_index==0);}
+ strcpy(state.printer_file,"print.gcode");strcpy(jobs[0],"print.gcode");
  preview_ready=true;ui_printer_chooser_refresh();assert(s_cards[0].preview_image);tap(s_cards[0].preview_image);assert(select_calls==++before&&selected_index==0);
  preview_ready=false;ui_printer_chooser_refresh();
  tap(s_cards[2].preview_box);assert(manage_calls==++managed_before&&managed_index==2);
@@ -157,6 +163,7 @@ static void chooser_safety(void)
  ui_printer_chooser_hide();ui_printer_chooser_show(selected,managed);
  lv_obj_t **fields[]={&s_cards[0].name,&s_cards[0].endpoint,&s_cards[0].status,&s_cards[0].hint,&s_cards[0].active,&s_cards[0].preview_icon};
  for(unsigned i=0;i<sizeof(fields)/sizeof(fields[0]);++i){lv_obj_delete(*fields[i]);assert(!*fields[i]);ui_printer_chooser_refresh();}
+ strcpy(state.printer_file,"print.gcode");strcpy(jobs[0],"print.gcode");
  preview_ready=true;ui_printer_chooser_refresh();assert(s_cards[0].preview_image);
  lv_obj_delete(s_cards[0].preview_image);assert(!s_cards[0].preview_image);revision=0;ui_printer_chooser_refresh();assert(s_cards[0].preview_image&&lv_image_get_src(s_cards[0].preview_image)==&image);
  lv_obj_delete(s_cards[0].preview_box);ui_printer_chooser_refresh();assert(!s_cards[0].preview_box&&!s_cards[0].preview_image);
@@ -247,7 +254,7 @@ int main(void){
   ui_printer_chooser_refresh();assert(!strcmp(lv_label_get_text(s_cards[0].status),"Offline / retrying"));
   state.moonraker_ok=state.live_data_ok=true;strcpy(state.printer_state,"paused");
   ui_printer_chooser_refresh();assert(!strcmp(lv_label_get_text(s_cards[0].status),"Paused"));settle(d);
-  preview_ready=true;ui_printer_chooser_refresh();
+  preview_ready=true;strcpy(state.printer_file,"./print.gcode");ui_printer_chooser_refresh();
   assert(s_cards[0].preview_image && !lv_obj_has_flag(s_cards[0].preview_image,LV_OBJ_FLAG_HIDDEN));
   assert(lv_image_get_scale(s_cards[0].preview_image)==128);
   assert(image.header.w*lv_image_get_scale(s_cards[0].preview_image)/256==108);
@@ -256,8 +263,25 @@ int main(void){
   for(int i=0;i<6;i++){lv_tick_inc(500);lv_timer_handler();}
   assert(!invalidations && flushes==before);
   revision++;ui_printer_chooser_refresh();assert(invalidations>0);settle(d);
+  strcpy(state.printer_file,"other/print.gcode");ui_printer_chooser_refresh();
+  assert(lv_obj_has_flag(s_cards[0].preview_image,LV_OBJ_FLAG_HIDDEN));settle(d);
+  strcpy(state.printer_file,"No file");ui_printer_chooser_refresh();assert(!invalidations);
+  strcpy(state.printer_file,"/print.gcode");ui_printer_chooser_refresh();
+  assert(!lv_obj_has_flag(s_cards[0].preview_image,LV_OBJ_FLAG_HIDDEN));settle(d);
   preview_ready=false;ui_printer_chooser_refresh();assert(lv_obj_has_flag(s_cards[0].preview_image,LV_OBJ_FLAG_HIDDEN));settle(d);
   ui_printer_chooser_refresh();assert(!invalidations);
+  sibling_preview=true;known[1]=online[1]=fresh[1]=true;
+  strcpy(health[1],"printing");strcpy(jobs[1],"other/print.gcode");
+  ui_printer_chooser_refresh();
+  assert(!s_cards[1].preview_image||lv_obj_has_flag(s_cards[1].preview_image,LV_OBJ_FLAG_HIDDEN));
+  strcpy(jobs[1],"./print.gcode");ui_printer_chooser_refresh();
+  assert(s_cards[1].preview_image&&!lv_obj_has_flag(s_cards[1].preview_image,LV_OBJ_FLAG_HIDDEN));
+  strcpy(health[1],"paused");jobs[1][0]=0;ui_printer_chooser_refresh();
+  assert(lv_obj_has_flag(s_cards[1].preview_image,LV_OBJ_FLAG_HIDDEN));
+  strcpy(health[1],"printing");strcpy(jobs[1],"new/print.gcode");fresh[1]=false;
+  ui_printer_chooser_refresh();
+  assert(lv_obj_has_flag(s_cards[1].preview_image,LV_OBJ_FLAG_HIDDEN));
+  sibling_preview=false;
   /* Select an offline printer: expired sibling state cannot remain Printing. */
   state.moonraker_ok=false;state.live_data_ok=false;
   fresh[1]=false;ui_printer_chooser_refresh();

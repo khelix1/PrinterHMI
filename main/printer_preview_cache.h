@@ -9,9 +9,8 @@
 /*
  * Profile-indexed rendered preview cache.
  *
- * The active pipeline publishes RGB565. The inactive-printer worker publishes
- * downloaded PNG data through the same renderer. UI consumers only see a
- * completed, profile-validated image descriptor.
+ * Workers can hand off decoded RGB565. UI consumers only see a completed,
+ * profile-validated image descriptor.
  *
  * All functions must be called while the LVGL/display lock is held.
  * Pixels use PSRAM only, with each profile capped at the shared small preview
@@ -23,6 +22,12 @@ bool printer_preview_cache_publish_active(
     const uint16_t *pixels,
     int width,
     int height);
+
+/* Transfer a packed, PSRAM-owned RGB565 buffer on success. On failure
+ * the caller still owns it. The allocation must cover width * height pixels. */
+bool printer_preview_cache_take_pixels(
+    int profile_index, const char *expected_host, int expected_port,
+    const char *file, uint16_t **pixels, int width, int height);
 
 bool printer_preview_cache_publish_png(
     int profile_index,

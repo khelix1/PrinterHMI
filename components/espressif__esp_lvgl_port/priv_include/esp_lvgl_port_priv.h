@@ -43,6 +43,11 @@ typedef struct {
  */
 bool lvgl_port_task_notify(uint32_t value);
 
+#if LVGL_VERSION_MAJOR == 9 && defined(ESP_LVGL_PORT_TOUCH_COMPONENT)
+/* Called by the port task under the LVGL lock, before application timers. */
+void lvgl_port_touch_poll_if_due(lv_indev_t *indev);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

@@ -32,6 +32,20 @@ static lv_point_t touch_point;
 static bool pressed;
 static void read_pointer(lv_indev_t *i,lv_indev_data_t *d){(void)i;d->point=touch_point;d->state=pressed?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;}
 static void tap(lv_indev_t *i,int x,int y){touch_point=(lv_point_t){x,y};pressed=true;lv_indev_read(i);pressed=false;lv_indev_read(i);}
+static unsigned invalidations;
+static void invalidated(lv_event_t *e){(void)e;++invalidations;}
+static void steady_dashboard(lv_display_t *display,const ui_dashboard_page_t *page)
+{
+    lv_refr_now(display);
+    invalidations=0;
+    for(unsigned i=0;i<12;i++){
+        ui_active_print_set(page->active_print_host,"171 / 267","01:06","REM 00:38");
+        ui_machine_status_set(page->machine_status_host,"210.0/210.0°","60.0/60.0°","45.0 C","18.0 %RH","125 mm/s","8.3 mm3/s","65%");
+        ui_machine_status_set_connection(page->machine_status_host,true);
+        ui_machine_status_set_filament(page->machine_status_host,true,NULL);
+    }
+    assert(!invalidations);
+}
 static uint16_t raster[1024*600];
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*p){uint16_t*v=(uint16_t*)p;for(int y=a->y1;y<=a->y2;y++)for(int x=a->x1;x<=a->x2;x++)raster[y*1024+x]=*v++;lv_display_flush_ready(d);}
 static void screenshot(const char*name){const char*folder=getenv("STUDIO_SCREENSHOTS");if(!folder)return;lv_refr_now(NULL);char path[512];snprintf(path,sizeof(path),"%s/%s.ppm",folder,name);FILE*f=fopen(path,"wb");assert(f);fprintf(f,"P6\n1024 600\n255\n");for(int i=0;i<1024*600;i++){uint16_t v=raster[i];unsigned char c[3]={(v>>11)*255/31,((v>>5)&63)*255/63,(v&31)*255/31};fwrite(c,1,3,f);}fclose(f);}
@@ -49,7 +63,14 @@ static void check_hotends(lv_obj_t *panel)
  assert(!strcmp(lv_label_get_text(ctx->hotend_readings[1]),"T1 220.0/225.0°"));
  assert(lv_obj_has_flag(ctx->hotend_readings[2],LV_OBJ_FLAG_HIDDEN));
  assert(lv_color_eq(lv_obj_get_style_text_color(ctx->hotend_readings[1],0),UI_OK_BRIGHT));
- int two_height=lv_obj_get_style_text_font(ctx->hotend_readings[0],0)->line_height;
+ const lv_font_t *two_font=lv_obj_get_style_text_font(ctx->hotend_readings[0],0);
+ int two_height=two_font->line_height;
+ if(ctx->studio) {
+  assert(lv_obj_get_style_text_font(ctx->bed_setpoint,0)==two_font);
+  assert(lv_obj_get_style_text_font(ctx->nozzle_setpoint,0)==two_font);
+  assert(lv_color_eq(lv_obj_get_style_text_color(ctx->bed_setpoint,0),
+                    lv_obj_get_style_text_color(ctx->hotend_readings[0],0)));
+ }
  ui_machine_status_set_hotends(panel,tools,3,true);
  assert(lv_obj_has_flag(ctx->hotend_readings[3],LV_OBJ_FLAG_HIDDEN));
  ui_machine_status_set_hotends(panel,tools,4,true);
@@ -82,7 +103,7 @@ static void check_hotends(lv_obj_t *panel)
 }
 
 int main(void){
- lv_init();lv_display_t*d=lv_display_create(1024,600);static uint8_t buffer[1024*60*2];lv_display_set_color_format(d,LV_COLOR_FORMAT_RGB565);lv_display_set_buffers(d,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(d,flush);
+ lv_init();lv_display_t*d=lv_display_create(1024,600);static uint8_t buffer[1024*60*2];lv_display_set_color_format(d,LV_COLOR_FORMAT_RGB565);lv_display_set_buffers(d,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(d,flush);lv_display_add_event_cb(d,invalidated,LV_EVENT_INVALIDATE_AREA,NULL);
  lv_indev_t *pointer=lv_indev_create();lv_indev_set_type(pointer,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(pointer,read_pointer);
  assert(ui_global_estop_init(sent));
  for(unsigned large=0;large<2;large++) for(unsigned density=0;density<3;density++){
@@ -98,6 +119,7 @@ int main(void){
   ui_machine_status_set(page.machine_status_host,"210.0/210.0°","60.0/60.0°","45.0 C","18.0 %RH","125 mm/s","8.3 mm3/s","65%");
   ui_machine_status_set_connection(page.machine_status_host,true);ui_machine_status_set_filament(page.machine_status_host,true,NULL);
 
+  steady_dashboard(d,&page);
   ui_command_bar_update("printing",true);lv_obj_update_layout(lv_screen_active());
   assert(lv_obj_get_width(page.root)==976&&lv_obj_get_height(page.root)==424);labels(page.root);
   machine_status_ctx_t *thermal=lv_obj_get_user_data(page.machine_status_host);
@@ -118,6 +140,13 @@ int main(void){
   lv_text_get_size(&reading,lv_label_get_text(thermal->bed),
       lv_obj_get_style_text_font(thermal->bed,0),0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
   assert(reading.x<=lv_obj_get_width(thermal->bed));
+  ui_machine_status_set(page.machine_status_host,"888.8/888.8°","888.8/888.8°",NULL,NULL,NULL,NULL,NULL);
+  lv_obj_update_layout(page.machine_status_host);
+  labels(page.machine_status_host);
+  lv_text_get_size(&reading,lv_label_get_text(thermal->bed_setpoint),
+      lv_obj_get_style_text_font(thermal->bed_setpoint,0),0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+  assert(reading.x<=lv_obj_get_width(thermal->bed_setpoint));
+  ui_machine_status_set(page.machine_status_host,"210.0/210.0°","60.0/60.0°",NULL,NULL,NULL,NULL,NULL);
   check_hotends(page.machine_status_host);
   /* Three action routes retain their application contracts; paused swaps resume. */
   click(s_pause_button);assert(!strcmp(last_action,"PAUSE"));click(s_cancel_button);assert(!strcmp(last_action,"CANCEL_PRINT"));click(s_object_button);assert(!strcmp(last_action,"CANCEL_OBJECT"));

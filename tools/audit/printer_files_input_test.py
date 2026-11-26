@@ -26,24 +26,29 @@ int main(void){
  char out[1024],thumb[192];
  double bad[]={INFINITY,NAN,1e100,-1};for(unsigned i=0;i<4;i++){printer_files_seconds_to_hhmm(bad[i],out,sizeof(out));assert(!strcmp(out,"--:--"));}
  printer_files_seconds_to_hhmm(3661,out,sizeof(out));assert(!strcmp(out,"1:01"));
- assert(printer_files_build_metadata_text("test.gcode","{\"result\":{\"estimated_time\":1e999,\"filament_total\":1e999,\"layer_height\":1e100,\"object_height\":-1,\"size\":1e100}}",thumb,sizeof(thumb),out,sizeof(out)));
+ assert(printer_files_build_metadata_text("test.gcode","{\"result\":{\"estimated_time\":1e999,\"filament_total\":1e999,\"layer_height\":1e100,\"object_height\":-1,\"size\":1e100}}",thumb,sizeof(thumb),out,sizeof(out),NULL));
  assert(strstr(out,"ETA: --:--")&&!strstr(out,"inf")&&!strstr(out,"nan"));
- assert(printer_files_build_metadata_text("folder/sub/part.gcode","{\"result\":{\"estimated_time\":3600,\"thumbnails\":[{\"relative_path\":\".thumbs/part.png\",\"width\":300,\"height\":300}]}}",thumb,sizeof(thumb),out,sizeof(out)));
+ assert(printer_files_build_metadata_text("folder/sub/part.gcode","{\"result\":{\"estimated_time\":3600,\"thumbnails\":[{\"relative_path\":\".thumbs/part.png\",\"width\":300,\"height\":300}]}}",thumb,sizeof(thumb),out,sizeof(out),NULL));
  assert(!strcmp(thumb,"folder/sub/.thumbs/part.png")&&strstr(out,"ETA: 1:00")&&strstr(out,"Thumbnail: metadata found"));
  const char mixed[]="{\"result\":{\"thumbnails\":["
    "{\"relative_path\":\"../outside.png\",\"width\":999,\"height\":999},"
    "{\"relative_path\":\".thumbs/long-name.png\",\"width\":900,\"height\":500},"
    "{\"relative_path\":\"ok.png\",\"width\":300,\"height\":300}]}}";
  char short_path[18];
- assert(printer_files_build_metadata_text("folder/part.gcode",mixed,short_path,sizeof(short_path),out,sizeof(out)));
+ assert(printer_files_build_metadata_text("folder/part.gcode",mixed,short_path,sizeof(short_path),out,sizeof(out),NULL));
  assert(!strcmp(short_path,"folder/ok.png")&&strstr(out,"Thumbnail: metadata found"));
  assert(moonraker_metadata_thumbnail_path(mixed,"folder/part.gcode",0,thumb,sizeof(thumb)));
  assert(!strcmp(thumb,"folder/.thumbs/long-name.png"));
  assert(!moonraker_metadata_thumbnail_path(mixed,"../folder/part.gcode",0,thumb,sizeof(thumb))&&!thumb[0]);
- assert(printer_files_build_metadata_text("test.gcode","{\"estimated_time\":7200,\"result\":{\"other\":{\"estimated_time\":10800}}}",thumb,sizeof(thumb),out,sizeof(out)));
+ assert(printer_files_build_metadata_text("test.gcode","{\"estimated_time\":7200,\"result\":{\"other\":{\"estimated_time\":10800}}}",thumb,sizeof(thumb),out,sizeof(out),NULL));
  assert(strstr(out,"ETA: --:--"));
- assert(!printer_files_build_metadata_text("test.gcode","{\"result\":{}}junk",thumb,sizeof(thumb),out,sizeof(out))&&!thumb[0]);
- assert(!printer_files_build_metadata_text("test.gcode","{\"error\":{\"estimated_time\":7200}}",thumb,sizeof(thumb),out,sizeof(out)));
+ assert(!printer_files_build_metadata_text("test.gcode","{\"result\":{}}junk",thumb,sizeof(thumb),out,sizeof(out),NULL)&&!thumb[0]);
+ files_preview_revision_t revision={1,1};
+ assert(printer_files_build_metadata_text("test.gcode","{\"result\":{\"size\":123,\"modified\":45.125}}",thumb,sizeof(thumb),out,sizeof(out),&revision));
+ assert(revision.size==123&&revision.modified==45.125);
+ assert(printer_files_build_metadata_text("test.gcode","{\"result\":{\"size\":123,\"modified\":\"bad\"}}",thumb,sizeof(thumb),out,sizeof(out),&revision));
+ assert(revision.size==123&&!revision.modified);
+ assert(!printer_files_build_metadata_text("test.gcode","{\"error\":{\"estimated_time\":7200}}",thumb,sizeof(thumb),out,sizeof(out),NULL));
  const char live[]="{\"result\":{\"status\":{\"extruder\":{\"temperature\":201.5},\"heater_bed\":{\"target\":60},\"fan\":{\"speed\":1e308},\"gcode_move\":{\"speed_factor\":1.2}}}}";
  const cJSON *status;
  cJSON *response=moonraker_http_objects_parse(live,sizeof(live)-1,4095,&status);assert(response&&status);

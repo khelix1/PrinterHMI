@@ -26,7 +26,7 @@ typedef struct {
     bed_mesh_profile_name_t displayed_names[BED_MESH_MAX_PROFILES];
     size_t reported_count, displayed_count;
     int16_t selected_profile;
-    bool mesh_valid, connection_blocked, confirmation_blocked, confirmation_removing;
+    bool mesh_valid, connection_blocked, confirmation_blocked, confirmation_removing, editor_blocked;
     char active_name[BED_MESH_PROFILE_NAME_MAX];
     ui_bed_mesh_profiles_command_cb_t command;
 } ui_bed_mesh_profiles_state_t;
@@ -36,6 +36,7 @@ static ui_bed_mesh_profiles_state_t s;
 static uint32_t s_epoch;
 static bool s_dispatching;
 static const char s_review_unavailable[]="The reviewed profile or mesh is no longer available. Go back and review again.";
+static const char s_missing_mesh[]="No current mesh is available to save.";
 static const char s_name_error[]="Enter a name using letters, numbers, underscore, dot or hyphen.";
 
 static void close_profile_editor_cb(lv_event_t *event);
@@ -96,6 +97,18 @@ void ui_bed_mesh_profiles_refresh_availability(void)
     } else {
         if (s.connection_blocked) ui_value_set_text(s.connection_label, "");
         s.connection_blocked = false;
+    }
+    if (s.profile_editor && s.editor_continue) {
+        const char *editor_reason = reason[0] ? reason : !s.mesh_valid ? s_missing_mesh : "";
+        if (editor_reason[0]) {
+            lv_obj_add_state(s.editor_continue, LV_STATE_DISABLED);
+            ui_value_set_text(s.editor_feedback, editor_reason);
+            s.editor_blocked = true;
+        } else {
+            lv_obj_remove_state(s.editor_continue, LV_STATE_DISABLED);
+            if (s.editor_blocked) ui_value_set_text(s.editor_feedback, "");
+            s.editor_blocked = false;
+        }
     }
     const char *confirmation_reason = reason[0] ? reason :
         review_unavailable ? s_review_unavailable : "";
@@ -345,7 +358,15 @@ static void save_name_continue_cb(lv_event_t *event)
 {
     if (!s.profile_editor || !s.profile_name_input || s_dispatching ||
         !profile_action_event(event, s.editor_continue)) return;
+    uint32_t epoch_before_sync = s_epoch;
+    if (s.sync_mesh) s.sync_mesh();
+    if (s_epoch != epoch_before_sync || !s.profile_editor || !s.profile_name_input ||
+        !profile_action_event(event, s.editor_continue)) return;
     if (!profile_command_ready(s.editor_feedback)) return;
+    if (!s.mesh_valid) {
+        ui_bed_mesh_profiles_refresh_availability();
+        return;
+    }
     const char *name = lv_textarea_get_text(s.profile_name_input);
     if (!valid_profile_name_ui(name)) {
         ui_value_reveal_text(s.editor_feedback,s_name_error);
@@ -384,7 +405,7 @@ static void save_as_profile_cb(lv_event_t *event)
     if (s.profile_confirm) { lv_obj_move_foreground(s.profile_confirm); return; }
     if (s.profile_editor) { lv_obj_move_foreground(s.profile_editor); return; }
     if (!profile_command_ready(s.connection_label)) return;
-    if (!s.mesh_valid) { ui_value_reveal_text(s.connection_label, "No current mesh is available to save."); return; }
+    if (!s.mesh_valid) { ui_value_reveal_text(s.connection_label, s_missing_mesh); return; }
     s.profile_editor = ui_form_dialog(ui_text("Save bed mesh profile"), 760, 560, UI_POPUP_STANDARD);
     if (!s.profile_editor) return;
     ui_form_divide_title(s.profile_editor);
@@ -402,7 +423,9 @@ static void save_as_profile_cb(lv_event_t *event)
     ui_form_action(s.profile_editor, UI_BUTTON_SECONDARY, LV_SYMBOL_CLOSE " Cancel", close_profile_editor_cb, NULL);
     s.editor_continue = ui_form_action(s.profile_editor, UI_BUTTON_PRIMARY, "Continue", save_name_continue_cb, NULL);
     watch_profile_ref(s.editor_continue);
+    s.editor_blocked = false;
     ui_form_finish(s.profile_editor);
+    ui_bed_mesh_profiles_refresh_availability();
 }
 
 static void remove_selected_profile_cb(lv_event_t *event)

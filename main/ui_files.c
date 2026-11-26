@@ -50,6 +50,7 @@ static uint32_t s_files_epoch, s_files_generation;
 static bool s_files_browser_dispatching;
 static char s_search_text[64];
 static char s_folder_breadcrumb[190] = "G-code files";
+static char s_files_refresh_notice[48];
 static void up_button_deleted(lv_event_t *event)
 {
     if(lv_event_get_target_obj(event)==s_up_button)s_up_button=NULL;
@@ -66,7 +67,7 @@ static lv_timer_t *s_files_refresh_timer = NULL;
 static bool s_files_refresh_pending = false;
 static bool s_files_print_dispatching;
 #define FILES_START_ACK_WAIT_MS 5000U
-static bool s_files_start_pending;
+static bool s_files_start_pending, s_files_start_uncertain;
 static uint32_t s_files_start_owner, s_files_start_job, s_files_start_tick;
 static void files_page_deleted(lv_event_t *event);
 
@@ -120,6 +121,7 @@ typedef struct file_row_context {
 
 static file_row_context_t *s_file_rows = NULL;
 static bool s_files_preview_dispatching;
+static ui_files_action_cb_t s_page_close_cb;
 
 static void file_row_field_deleted(lv_event_t *event)
 {
@@ -242,12 +244,13 @@ static void files_refresh_event_cb(lv_event_t *e)
     }
 
     s_files_refresh_pending = true;
-    ui_files_set_status("Loading files...");
     s_files_refresh_timer = lv_timer_create(
         files_refresh_deferred_cb, 1, NULL);
     if (!s_files_refresh_timer) {
         s_files_refresh_pending = false;
-        ui_files_set_status("Files refresh could not start.");
+        if (s_printer_file_list && lv_obj_get_child_count(s_printer_file_list))
+            ui_files_set_refresh_notice("Refresh could not start");
+        else ui_files_set_status("Files refresh could not start.");
     }
 }
 
@@ -674,16 +677,34 @@ void ui_files_clear_rows(void)
     if (s_printer_file_list) lv_obj_clean(s_printer_file_list);
 }
 
+int32_t ui_files_list_scroll_y(void)
+{
+    return s_printer_file_list ? lv_obj_get_scroll_y(s_printer_file_list) : 0;
+}
+
+void ui_files_restore_list_scroll(int32_t y)
+{
+    if (!s_printer_file_list || y <= 0) return;
+    lv_obj_update_layout(s_printer_file_list);
+    lv_obj_scroll_to_y(s_printer_file_list, y, LV_ANIM_OFF);
+}
+
 static void files_update_breadcrumb(void)
 {
     if (!s_breadcrumb_label) return;
-    if (s_search_text[0]) {
-        char text[190];
-        snprintf(text, sizeof(text), "Search / %s", s_search_text);
-        ui_value_set_text(s_breadcrumb_label, text);
-    } else {
-        ui_value_set_text(s_breadcrumb_label, s_folder_breadcrumb);
-    }
+    char prefix[sizeof(s_files_refresh_notice) + 4];
+    snprintf(prefix, sizeof(prefix), "%s%s", s_files_refresh_notice,
+        s_files_refresh_notice[0] ? " | " : "");
+    char text[sizeof(s_folder_breadcrumb) + sizeof(prefix)];
+    if (s_search_text[0]) snprintf(text, sizeof(text), "%sSearch / %s", prefix, s_search_text);
+    else snprintf(text, sizeof(text), "%s%s", prefix, s_folder_breadcrumb);
+    ui_value_set_text(s_breadcrumb_label, text);
+}
+
+void ui_files_set_refresh_notice(const char *message)
+{
+    snprintf(s_files_refresh_notice, sizeof(s_files_refresh_notice), "%s", message ? message : "");
+    files_update_breadcrumb();
 }
 
 void ui_files_set_breadcrumb(const char *path)
@@ -1108,6 +1129,8 @@ schedule_files_refresh:
 void ui_files_hide(void)
 {
     ++s_files_epoch;
+    ui_files_action_cb_t on_close = s_page_close_cb;
+    s_page_close_cb = NULL;
     lv_obj_t *popup = s_printer_file_popup;
     lv_timer_t *timer = s_files_refresh_timer;
     s_files_refresh_timer = NULL;
@@ -1117,10 +1140,17 @@ void ui_files_hide(void)
     s_breadcrumb_label = s_sort_label = s_search_label = s_studio_file_hint = s_up_button = NULL;
     s_search_button=s_sort_button=s_refresh_button=NULL;
     s_folder_has_parent=false;
+    s_files_refresh_notice[0] = '\0';
     close_search_popup();
     ui_files_close_detail_popup();
     if (timer) lv_timer_delete(timer);
     if (popup) lv_obj_delete(popup);
+    if (on_close) on_close();
+}
+
+void ui_files_set_close_callback(ui_files_action_cb_t callback)
+{
+    s_page_close_cb = callback;
 }
 
 void ui_files_set_browser_callbacks(
@@ -1139,7 +1169,6 @@ void ui_files_set_browser_callbacks(
 void ui_files_refresh(void)
 {
     if(!files_browser_ready())return;
-    ui_files_set_status("Loading files...");
     if(s_refresh_cb){ui_files_refresh_cb_t refresh=s_refresh_cb;s_files_browser_dispatching=true;refresh();s_files_browser_dispatching=false;}
 }
 
@@ -1189,7 +1218,8 @@ static void detail_connection_refresh(lv_timer_t *timer)
        s_files_start_owner==s_detail_generation &&
        s_files_start_job==state.print_job_revision &&
        lv_tick_elaps(s_files_start_tick)<FILES_START_ACK_WAIT_MS)
-        reason="Start request sent - waiting for printer status.";
+        reason=s_files_start_uncertain ? "Start not confirmed - check the printer before retrying." :
+            "Start request sent - waiting for printer status.";
     if(!reason[0] && !s_detail_metadata_ready)reason="Loading file details - Print unavailable.";
     if(!reason[0] && !s_detail_start_cb)reason="Print action unavailable.";
     if(s_detail_start_button) {
@@ -1255,8 +1285,26 @@ bool ui_files_detail_is_open(void)
 
 bool ui_files_can_refresh_rows(void)
 {
-    return s_printer_file_popup && !s_print_confirm_popup && !s_studio_metadata_popup &&
-        (!s_file_detail_popup || ui_theme_is_studio());
+    lv_obj_t *list = s_printer_file_list;
+    if (!s_printer_file_popup || !list || s_search_popup || s_print_confirm_popup ||
+        s_studio_metadata_popup || (s_file_detail_popup && !ui_theme_is_studio()) ||
+        lv_obj_is_scrolling(list)) return false;
+
+    /* A release must still reach the row originally pressed. Do not
+     * consume a background refresh during a pointer press over the list. */
+    lv_area_t bounds;
+    lv_obj_get_coords(list, &bounds);
+    lv_display_t *display = lv_obj_get_display(list);
+    for (lv_indev_t *input = lv_indev_get_next(NULL); input; input = lv_indev_get_next(input)) {
+        if (lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER ||
+            lv_indev_get_display(input) != display || lv_indev_get_state(input) != LV_INDEV_STATE_PRESSED)
+            continue;
+        lv_point_t point;
+        lv_indev_get_point(input, &point);
+        if (point.x >= bounds.x1 && point.x <= bounds.x2 &&
+            point.y >= bounds.y1 && point.y <= bounds.y2) return false;
+    }
+    return true;
 }
 
 void ui_files_close_detail_popup(void)
@@ -1295,6 +1343,17 @@ static void detail_cancel_event_cb(lv_event_t *e)
     } else {
         ui_files_close_detail_popup();
     }
+}
+
+void ui_files_print_unconfirmed(void)
+{
+    if (!s_files_print_dispatching || !s_print_confirm_popup) return;
+    s_files_start_pending = s_files_start_uncertain = true;
+    s_files_start_owner = s_print_confirm_generation;
+    s_files_start_job = s_print_confirm_job;
+    s_files_start_tick = lv_tick_get();
+    ui_popup_feedback(lv_obj_get_child(s_print_confirm_popup,1), UI_STATUS_WARNING,
+        "START NOT CONFIRMED", "Check the printer before starting again.");
 }
 
 void ui_files_print_feedback(const char *message)
@@ -1345,6 +1404,7 @@ static void print_confirm_accept(lv_event_t *event)
     detail_connection_refresh(NULL);
     if(start(reviewed_file)) {
         s_files_start_pending=true;
+        s_files_start_uncertain=false;
         s_files_start_owner=owner;
         s_files_start_job=state.print_job_revision;
         s_files_start_tick=lv_tick_get();
@@ -1592,7 +1652,8 @@ void ui_files_show_detail_popup(const char *filename_text,
     if (thumb_box_out) *thumb_box_out = NULL;
     if (thumb_view_out) *thumb_view_out = NULL;
     ui_files_close_detail_popup();
-    const char *selected_name=filename_text && filename_text[0]?filename_text:"Unnamed file";
+    if (!filename_text || !filename_text[0]) return;
+    const char *selected_name=filename_text;
     s_detail_filename=malloc(strlen(selected_name)+1);
     if(!s_detail_filename)return;
     memcpy(s_detail_filename,selected_name,strlen(selected_name)+1);

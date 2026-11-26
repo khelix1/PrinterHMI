@@ -42,16 +42,27 @@ with tempfile.TemporaryDirectory(prefix="aspect-preview-pipeline-") as directory
         subprocess.run(["ar","rcs",str(library),*objects],check=True)
     main_source=(root/"main/main.c").read_text()
     functions=[]
-    for name in ["dashboard_preview_current", "dashboard_show_loaded_thumbnail", "dashboard_apply_rendered_thumbnail", "dashboard_restore_active_profile_preview", "dash_thumb_render_task", "dash_thumb_render_ui_poll_cb", "dash_thumb_start_render_task", "printer_thumb_start_delayed"]:
-        signature="(lv_timer_t *t)" if name=="dash_thumb_render_ui_poll_cb" else "(uint32_t epoch,uint32_t generation,int profile,const char *file)" if name=="dashboard_preview_current" else "(void *arg)" if name=="dash_thumb_render_task" else "(void)"
-        start=main_source.index(("static bool " if name=="dashboard_preview_current" else "static void ")+name+signature+"\n{")
+    start=main_source.index("    uint8_t *png;\n    size_t png_size;")
+    end=main_source.index("} app_preview_job_t;",start)+len("} app_preview_job_t;")
+    (tmp/"app_preview_job.h").write_text("typedef struct {\n"+main_source[start:end])
+    for name in ["dashboard_preview_current", "dashboard_restore_active_profile_preview", "app_preview_job_free",
+                 "app_preview_job_current", "dash_thumb_render_task", "dash_thumb_render_ui_poll_cb",
+                 "dash_thumb_start_render_task", "printer_thumb_start_delayed"]:
+        start=main_source.index(f" {name}(")
+        for line in main_source.splitlines():
+            if line.startswith(("static void ", "static bool ")) and f" {name}(" in line and not line.endswith(";"):
+                start=main_source.index(line+"\n{")
+                break
         end=main_source.index("\n}\n",start)+3
         functions.append(main_source[start:end])
     (tmp/"aspect_dashboard_functions.h").write_text("\n".join(functions))
     sources=["ui_thumbnail.c","thumbnail_render.c","ui_widgets.c","ui_theme.c","ui_theme_a.c","ui_theme_b.c","ui_theme_c.c","ui_theme_studio.c","ui_studio_icons.c","assets/fonts/studio/inter_18.c","assets/fonts/studio/inter_20.c","assets/fonts/studio/inter_24.c","assets/fonts/studio/inter_28.c","assets/fonts/studio/inter_32.c","assets/fonts/studio/inter_48.c","assets/fonts/studio/inter_64.c","assets/fonts/studio/inter_96.c","ui_font_fallback.c","ui_text.c"]
     executable=tmp/"aspect_preview_pipeline"
-    subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wrestrict","-ffunction-sections","-fdata-sections",*flags,
+    decoder=tmp/"lodepng.o"
+    subprocess.run(["cc","-std=c11","-O2",*flags,"-DLV_USE_LODEPNG=1",
+                    "-I",str(lvgl),"-c",str(lvgl/"src/libs/lodepng/lodepng.c"),"-o",str(decoder)],check=True)
+    subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wrestrict","-ffunction-sections","-fdata-sections",*flags,"-DLV_USE_LODEPNG=1",
                     "-I",str(tmp),"-I",str(lvgl),"-I",str(lvgl/"src"),"-I",str(root/"main"),
                     str(root/"tools/audit/aspect_preview_pipeline_test.c"),str(root/"main/ui_dashboard_layout_profile.c"),*[str(root/"main"/p) for p in sources],
-                    str(library),"-Wl,--gc-sections","-lm","-o",str(executable)],check=True)
+                    str(decoder),str(library),"-Wl,--gc-sections","-lm","-o",str(executable)],check=True)
     subprocess.run([str(executable)],check=True)

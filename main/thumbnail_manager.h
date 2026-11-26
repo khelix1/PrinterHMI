@@ -1,5 +1,7 @@
 #pragma once
 
+#include "files_preview_identity.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,6 +25,9 @@ thumbnail_manager_result(void);
 
 /* Display owner only: adopt the completed PNG for the current file. */
 bool thumbnail_manager_publish_download(const char *file);
+uint32_t thumbnail_manager_request_revision(void);
+/* Display owner only: detach the published bytes and clear its raw descriptor. */
+uint8_t *thumbnail_manager_release_png(size_t *size);
 
 bool thumbnail_manager_force_refresh(void);
 void thumbnail_manager_set_force_refresh(bool force_refresh);
@@ -46,10 +51,12 @@ void thumbnail_manager_take_png(uint8_t *buf, size_t len);
 lv_image_dsc_t *thumbnail_manager_image_dsc(void);
 void thumbnail_manager_prepare_raw_image(void);
 
+/* A NULL path resolves the thumbnail with Moonraker in the download worker. */
 bool thumbnail_manager_start_download_task(
     const char *host,
     int port,
     const char *selected_file,
     const char *thumb_path,
     bool force_refresh,
-    bool sd_ok);
+    bool sd_ok,
+    files_preview_revision_t file_revision);

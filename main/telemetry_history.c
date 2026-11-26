@@ -93,7 +93,7 @@ void telemetry_history_from_state(const moonraker_state_t *state,int64_t now_us,
         (!caps->has_drybox_environment_sensor?TELEMETRY_NO_ENV:0) |
         (!caps->has_part_fan?TELEMETRY_NO_PART_FAN:0) |
         (!caps->has_drybox_fan?TELEMETRY_NO_DRYBOX_FAN:0);
-    if(!state->live_data_ok)return;
+    if(!state->moonraker_ok || !state->live_data_ok)return;
     out->nozzle_temp=reading(state->nozzle_temp,-100,1000);
     out->nozzle_target=reading(state->nozzle_target,0,1000);
     out->hotend_count=state->hotend_count>MOONRAKER_MAX_HOTENDS?MOONRAKER_MAX_HOTENDS:state->hotend_count;
@@ -125,11 +125,8 @@ bool telemetry_history_sample(
     const moonraker_state_t *state,
     int64_t now_us)
 {
-    if (!telemetry_history_init()) {
-        return false;
-    }
-
-    if(!state || !state->live_data_ok || now_us<0)return false;
+    if(!state || !state->moonraker_ok || !state->live_data_ok || now_us<0)return false;
+    if (!telemetry_history_init()) return false;
     /* Match the chart's wall-clock bins instead of restarting a two-second
      * delay after each late UI poll. Jitter must not accumulate into holes.
      * Keep real timestamps and never backfill missed/offline intervals. */

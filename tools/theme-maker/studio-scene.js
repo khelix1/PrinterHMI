@@ -37,7 +37,7 @@ function render(project,page='dashboard',options={}){
  // Shell controls share state with every page; these are local actions only.
  a('printers',202,14,360,44);a('estop',852,10,140,52);
  out.push('<g transform="translate(24 80)" clip-path="url(#studio-body)">');
- const thermal=(x,y,name,current,target,key,compact=false)=>{const draw=()=>{text(name+(page==='printer'?'  •  Tap to set':''),x,y,20,'text_dim');const reading=Number(current).toFixed(1),goal=Number(target).toFixed(1);const top=y+(page==='printer'?(compact?24:32):30);text(reading,x,top,48);const offset=reading.length*25+4;if(offset+(goal.length+2)*10<= (page==='printer'?312:220))text('/'+goal+'°',x+offset,top+29,18,'text_dim');else text('/'+goal+'°',x,top+58,18,'text_dim');};if(page==='printer')a('temperature:'+key,x-12,y,336,compact?106:136,draw);else draw();};
+ const thermal=(x,y,name,current,target,key,compact=false)=>{const draw=()=>{text(name+(page==='printer'?'  •  Tap to set':''),x,y,20,'text_dim');const reading=Number(current).toFixed(1),goal=Number(target).toFixed(1);const top=y+(page==='printer'?(compact?24:32):30);text(reading,x,top,48);const offset=reading.length*25+4;const targetSize=24; if(offset+(goal.length+2)*13<=(page==='printer'?312:220))text('/'+goal+'°',x+offset,top+(48-targetSize)*.96,targetSize);else text('/'+goal+'°',x,top+58,targetSize);};if(page==='printer')a('temperature:'+key,x-12,y,336,compact?106:136,draw);else draw();};
  if(page==='dashboard'){
   text(state.print.toUpperCase(),0,0,20);text(state.job,0,32,24,'text_bright');
   a('fullscreen',0,62,316,276,()=>{text('PRINT',158,168,24,'text_dim','middle');text('THUMBNAIL',158,198,24,'text_dim','middle');});

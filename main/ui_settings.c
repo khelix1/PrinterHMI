@@ -372,7 +372,11 @@ static void settings_wake_overlay_deleted(lv_event_t *event)
 static bool settings_create_wake_overlay(void)
 {
     if(s_sleep_wake_overlay)return true;
-    s_sleep_wake_overlay=lv_obj_create(lv_layer_top());
+    /* Notices can appear while blanked. Keep the wake shield above the
+     * application layer so a new notice cannot take the first touch. */
+    lv_obj_t *layer=lv_layer_sys();
+    if(!layer)return false;
+    s_sleep_wake_overlay=lv_obj_create(layer);
     if(!s_sleep_wake_overlay)return false;
     lv_obj_set_size(s_sleep_wake_overlay,LV_PCT(100),LV_PCT(100));
     lv_obj_set_pos(s_sleep_wake_overlay,0,0);
@@ -382,6 +386,7 @@ static bool settings_create_wake_overlay(void)
     lv_obj_add_event_cb(s_sleep_wake_overlay,settings_wake_display_cb,LV_EVENT_PRESSED,NULL);
     lv_obj_add_event_cb(s_sleep_wake_overlay,settings_wake_overlay_deleted,LV_EVENT_DELETE,NULL);
     lv_obj_move_foreground(s_sleep_wake_overlay);
+    lv_obj_update_layout(s_sleep_wake_overlay);
     return true;
 }
 static void settings_wake_display_cb(lv_event_t *event)
@@ -399,6 +404,8 @@ static void settings_wake_display_cb(lv_event_t *event)
     }
     s_display_sleeping=false;s_wake_pending=false;
     lv_display_trigger_activity(lv_display_get_default());
+    lv_indev_t *input=event ? lv_event_get_indev(event) : NULL;
+    if(input)lv_indev_wait_release(input);
     lv_obj_t *overlay=s_sleep_wake_overlay;s_sleep_wake_overlay=NULL;
     if(overlay)lv_obj_delete_async(overlay);
     s_display_io_dispatching=false;

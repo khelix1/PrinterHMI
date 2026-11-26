@@ -16,6 +16,8 @@
 #include "printer_connection_policy.h"
 #include "moonraker_live_websocket.h"
 #include "printer_preview_cache.h"
+#include "printer_preview_identity.h"
+#include "printer_controller.h"
 #include "ui_button.h"
 #include "ui_widgets.h"
 #include "ui_theme.h"
@@ -380,17 +382,11 @@ static void refresh_cards(void)
         snprintf(profile_name,sizeof(profile_name),"%.*s",(int)sizeof(profile_name)-1,profile?profile->name:"");
         snprintf(profile_host,sizeof(profile_host),"%.*s",(int)sizeof(profile_host)-1,profile?profile->host:"");
         int profile_port=profile?profile->port:0;
-        bool known = false;
-        bool online =
-            configured &&
-            printer_profile_health_get(index, &known);
+        printer_profile_health_view_t health = {0};
+        if (configured) printer_profile_health_view(index, 5000000LL, &health);
+        bool known = health.known;
+        bool online = health.online;
         if(!chooser_current(&context))goto finished;
-
-        bool health_online = online;
-        if (configured && index == active) {
-            online = !printer_connection_reason(state)[0];
-            /* Transport readiness does not confirm an initial failed probe. */
-        }
 
         if (!card->root) continue;
 
@@ -417,6 +413,12 @@ static void refresh_cards(void)
                     &cached_revision)
                 : NULL;
         if(!chooser_current(&context))goto finished;
+        bool printing = index == active
+            ? state->moonraker_ok && state->live_data_ok && printer_controller_is_live_state(state->printer_state)
+            : health.online && printer_controller_is_live_state(health.state);
+        if (printing && !printer_preview_can_show(cached_file, true,
+                index == active ? state->printer_file : health.file))
+            cached_image = NULL;
         if(cached_image && (!cached_image->header.w || !cached_image->header.h || !card->preview_box))cached_image=NULL;
 
         if (cached_image) {
@@ -498,7 +500,6 @@ static void refresh_cards(void)
         bool status_online = active_live;
         const char *status_text = NULL;
 
-        char inactive_state[PRINTER_PROFILE_HEALTH_STATE_LENGTH] = "";
         if (index == active) {
             /* Active transport readiness overrides cached background health. */
             if (active_live &&
@@ -509,7 +510,7 @@ static void refresh_cards(void)
                 bool initial_state = !state->printer_state[0] ||
                     !strcmp(state->printer_state, "--");
                 status_text = !known ? "CHECKING..."
-                    : (health_online && initial_state ? "CONNECTING..."
+                    : (online && initial_state ? "CONNECTING..."
                        : "OFFLINE / RETRYING");
             } else if (!strcmp(state->printer_state, "error")) {
                 status_text = "KLIPPER ERROR";
@@ -519,16 +520,9 @@ static void refresh_cards(void)
                 status_text = "WAITING FOR KLIPPER";
             }
         } else {
-            bool has_live_state =
-                printer_profile_health_get_live_state(
-                    index, inactive_state, sizeof(inactive_state));
-            if(!chooser_current(&context))goto finished;
-            bool inactive_online_fresh =
-                known &&
-                online &&
-                printer_profile_health_live_state_fresh(
-                    index, 5000000LL);
-            if(!chooser_current(&context))goto finished;
+            const char *inactive_state = health.state;
+            bool has_live_state = inactive_state[0] != '\0';
+            bool inactive_online_fresh = known && online && health.fresh;
             bool verifying = known && online && !inactive_online_fresh;
 
             status_online = inactive_online_fresh;
@@ -551,7 +545,7 @@ static void refresh_cards(void)
         if(!chooser_current(&context))goto finished;
         if (!strcmp(status_text, "WAITING FOR KLIPPER") ||
             (index == active && !state->moonraker_ok &&
-             (!known || (health_online && (!state->printer_state[0] ||
+             (!known || (online && (!state->printer_state[0] ||
               !strcmp(state->printer_state, "--"))))) ||
             (index != active && !status_online && (!known || online))) {
             ui_value_set_color(card->status, UI_TEXT_DIM, 0);

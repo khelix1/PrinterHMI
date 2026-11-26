@@ -195,5 +195,22 @@ int main(void){
     assert(!moonraker_config_save_profile(1,"Renamed printer","new.local",7127,"unsaved"));
     assert(moonraker_config_connection_revision(1)==connection_rev);
     assert(moonraker_config_generation()==active_gen);
+    seed();assert(moonraker_config_load()&&moonraker_config_preview_scope(0)==0);
+    assert(moonraker_config_save_profile(0,"Renamed",moonraker_config_host(),moonraker_config_port(),moonraker_config_api_key()));
+    assert(moonraker_config_preview_scope(0)==0&&!lookup("p0_pv",false));
+    assert(moonraker_config_save_profile(0,"Renamed",moonraker_config_host(),moonraker_config_port(),"rotated-key"));
+    assert(moonraker_config_preview_scope(0)==1 && lookup("p0_pv",false)->number==1);
+    assert(moonraker_config_set_transport_security(0,false)&&moonraker_config_preview_scope(0)==2);
+    assert(moonraker_config_load()&&moonraker_config_preview_scope(0)==2);
+    assert(moonraker_config_preview_scope(1)==0);
+    assert(moonraker_config_save_profile(1,"Added","same.local",7125,"")&&moonraker_config_preview_scope(1)==1);
+    assert(moonraker_config_delete_profile(1)&&moonraker_config_preview_scope(1)==2);
+    assert(moonraker_config_load()&&moonraker_config_preview_scope(1)==2);
+    assert(moonraker_config_save_profile(1,"Reused","same.local",7125,"")&&moonraker_config_preview_scope(1)==3);
+    write_failure="p0_pv";
+    assert(!moonraker_config_save_profile(0,"Renamed","printer.local",7125,"another-key"));
+    assert(moonraker_config_preview_scope(0)==2&&!strcmp(moonraker_config_api_key(),"rotated-key"));
+    assert(!strcmp(lookup("p0_key",false)->text,"rotated-key"));write_failure=NULL;
+    read_failure="p0_pv";assert(moonraker_config_load()&&moonraker_config_preview_scope(0)==UINT32_MAX);
     puts("PASS: reused-slot camera cleanup and retry; unused-profile camera refusal, printer-name boundaries and round-trip; profile write failure preserves API key and RAM; camera edits, schema errors, legacy migration, TLS failures, incomplete-load write protection, legacy-read errors, recovery replacement and generation ownership checked");
 }

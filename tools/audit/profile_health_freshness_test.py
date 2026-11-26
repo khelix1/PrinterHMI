@@ -27,13 +27,13 @@ int main(void){
  printer_profile_health_reconcile();
  bool known=true;char state[32];
  assert(!printer_profile_health_get(1,&known)&&!known);
- printer_profile_health_set_live_state(1,true,true,"printing");
+ printer_profile_health_set_live_state(1,true,true,"printing",NULL);
  assert(printer_profile_health_get(1,&known)&&known);
  assert(printer_profile_health_live_state_fresh(1,5000000));
  assert(printer_profile_health_get_live_state(1,state,sizeof(state))&&!strcmp(state,"printing"));
  now+=5000001;assert(!printer_profile_health_live_state_fresh(1,5000000));
  /* Demo ticks and other authoritative live publishers refresh their timestamp. */
- printer_profile_health_set_live_state(1,true,true,"paused");
+ printer_profile_health_set_live_state(1,true,true,"paused",NULL);
  assert(printer_profile_health_live_state_fresh(1,5000000));
  generation++;printer_profile_health_reconcile();
  assert(printer_profile_health_get(1,&known)&&known);
@@ -41,17 +41,29 @@ int main(void){
  printer_profile_health_set(1,true,false);
  assert(!printer_profile_health_live_state_fresh(1,5000000));
  assert(!printer_profile_health_get_live_state(1,state,sizeof(state)));
- printer_profile_health_set_live_state(1,false,true,"printing");
+ printer_profile_health_set_live_state(1,false,true,"printing",NULL);
  assert(!printer_profile_health_get(1,&known)&&!known);
  assert(!printer_profile_health_live_state_fresh(1,5000000));
+ printer_profile_health_view_t view;
+ assert(printer_profile_health_report_live_state(1,revisions[1],true,"printing","folder/job.gcode"));
+ printer_profile_health_view(1,5000000,&view);
+ assert(view.known&&view.online&&view.fresh&&!strcmp(view.state,"printing")&&!strcmp(view.file,"folder/job.gcode"));
+ assert(!printer_profile_health_report_live_state(1,revisions[1],true,"paused","/folder/job.gcode"));
+ printer_profile_health_view(1,5000000,&view);
+ assert(!strcmp(view.state,"paused")&&!strcmp(view.file,"/folder/job.gcode"));
+ assert(printer_profile_health_report_live_state(1,revisions[1],true,"printing","other/job.gcode"));
+ printer_profile_health_view(1,5000000,&view);
+ assert(!strcmp(view.file,"other/job.gcode"));
  /* Background misses keep the original successful timestamp, not a new one. */
- printer_profile_health_report_live_state(1,true,"printing");
- now+=5000001;printer_profile_health_report_live_state(1,false,NULL);
+ printer_profile_health_report_live_state(1,revisions[1],true,"printing","folder/job.gcode");
+ now+=5000001;printer_profile_health_report_live_state(1,revisions[1],false,NULL,NULL);
  assert(printer_profile_health_get(1,&known)&&known);
  assert(!printer_profile_health_live_state_fresh(1,5000000));
- printer_profile_health_report_live_state(1,false,NULL);
+ printer_profile_health_view(1,5000000,&view);
+ assert(view.online&&!view.fresh&&!strcmp(view.file,"folder/job.gcode"));
+ printer_profile_health_report_live_state(1,revisions[1],false,NULL,NULL);
  assert(!printer_profile_health_get(1,&known)&&known);
- printer_profile_health_report_live_state(1,true,"standby");
+ printer_profile_health_report_live_state(1,revisions[1],true,"standby","folder/job.gcode");
  assert(printer_profile_health_live_state_fresh(1,5000000));
  profiles[1].port++; /* Inactive edit does not change active generation. */
  assert(!printer_profile_health_get(1,&known)&&!known);
@@ -60,16 +72,20 @@ int main(void){
  (void)printer_profile_health_take_next_index();
  assert(!printer_profile_health_get(1,&known)&&!known);
  assert(!printer_profile_health_live_state_fresh(1,5000000));
- printer_profile_health_report_live_state(1,true,"paused");
+ printer_profile_health_report_live_state(1,revisions[1],true,"paused","folder/job.gcode");
  assert(printer_profile_health_get(1,&known)&&known&&printer_profile_health_live_state_fresh(1,5000000));
  revisions[1]++; /* Key or TLS edit with the same host and port. */
+ printer_profile_health_reconcile();
+ assert(!printer_profile_health_report_live_state(1,revisions[1]-1,true,"printing","stale.gcode"));
+ printer_profile_health_view(1,5000000,&view);
+ assert(!view.known&&!view.online&&!view.file[0]);
  assert(!printer_profile_health_get(1,&known)&&!known);
  assert(!printer_profile_health_live_state_fresh(1,5000000));
  assert(!printer_profile_health_get_live_state(1,state,sizeof(state))&&!state[0]);
  printer_profile_health_set_verifying(1);
  assert(!printer_profile_health_get(1,&known)&&!known);
  assert(printer_profile_health_get_live_state(1,state,sizeof(state))&&!strcmp(state,"startup"));
- printer_profile_health_set_live_state(1,true,false,"shutdown");
+ printer_profile_health_set_live_state(1,true,false,"shutdown",NULL);
  assert(!printer_profile_health_get(1,&known)&&known);
  assert(printer_profile_health_get_live_state(1,state,sizeof(state))&&!strcmp(state,"shutdown"));
  assert(!printer_profile_health_live_state_fresh(1,5000000));
@@ -80,6 +96,11 @@ with tempfile.TemporaryDirectory(prefix="health-freshness-") as directory:
     tmp = Path(directory)
     (tmp/"esp_log.h").write_text('#pragma once\n#include <stdio.h>\n#define ESP_LOGI(tag,...) do{(void)(tag);if(0)printf(__VA_ARGS__);}while(0)\n#define ESP_LOGW ESP_LOGI\n')
     (tmp/"esp_timer.h").write_text('#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n')
+    (tmp/"freertos").mkdir()
+    (tmp/"freertos/FreeRTOS.h").write_text(
+        '#include <assert.h>\ntypedef int portMUX_TYPE;\n#define portMUX_INITIALIZER_UNLOCKED 0\n'
+        '#define portENTER_CRITICAL(p) do { assert(!*(p)); *(p)=1; } while(0)\n'
+        '#define portEXIT_CRITICAL(p) do { assert(*(p)); *(p)=0; } while(0)\n')
     # Expose the same bounded copy declaration that ESP-IDF supplies.
     (tmp/"compat.h").write_text('#include <stddef.h>\nsize_t strlcpy(char*,const char*,size_t);\n')
     (tmp/"test.c").write_text(fixture)

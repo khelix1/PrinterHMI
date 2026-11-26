@@ -1,5 +1,5 @@
 #include "network_status_controller.h"
-#include "ui_text.h"
+#include "ui_value_update.h"
 
 #include "ui_network.h"
 
@@ -32,11 +32,5 @@ void network_status_controller_update_topbar(
     lv_obj_t *wifi_label,
     const char *wifi_status)
 {
-    if (!wifi_label) {
-        return;
-    }
-
-    lv_label_set_text(
-        wifi_label,
-        wifi_status ? wifi_status : ui_text(""));
+    ui_value_set_text(wifi_label, wifi_status);
 }

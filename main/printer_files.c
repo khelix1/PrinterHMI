@@ -35,8 +35,10 @@ bool printer_files_build_metadata_text(const char *file,
                                        char *thumbnail_path,
                                        size_t thumbnail_path_sz,
                                        char *out,
-                                       size_t out_sz)
+                                       size_t out_sz,
+                                       files_preview_revision_t *revision)
 {
+    if (revision) *revision = (files_preview_revision_t){0};
     if (!file || !file[0] || !metadata_json || !out || out_sz == 0) {
         return false;
     }
@@ -51,6 +53,10 @@ bool printer_files_build_metadata_text(const char *file,
     double layer_height = moonraker_metadata_number(result, "layer_height");
     double object_height = moonraker_metadata_number(result, "object_height");
     double size = moonraker_metadata_number(result, "size");
+    if (revision) {
+        revision->size = size;
+        revision->modified = moonraker_metadata_number(result, "modified");
+    }
 
     char eta[32];
     printer_files_seconds_to_hhmm(est, eta, sizeof(eta));

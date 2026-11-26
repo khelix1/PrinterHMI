@@ -1,5 +1,109 @@
 # Changelog
 
+## [7.3.185-dev] - 2026-11-25
+
+- Keep the last Files list visible during refresh and background failures, with a status in the breadcrumb.
+- Avoid rebuilding unchanged file rows; preserve scroll when updated results stay in the same view.
+- Discard outstanding file list requests and retire the index when closing Files.
+
+## [7.3.184-dev] - 2026-11-25
+
+- Report unconfirmed print starts separately from explicit rejections and briefly prevent repeat submissions.
+- Reuse saved File Details thumbnails for an unchanged file without clearing the active print preview when browsing.
+
+## [7.3.183-dev] - 2026-11-25
+
+- Disable Stop Print and Cancel Object confirmations when the reviewed job or connection is no longer valid.
+- Track pending object cancellations separately and recheck printer readiness after verifying the selected object.
+
+## [7.3.182-dev] - 2026-11-25
+
+- Keep Bed Mesh probing and profile-save dialogs in sync with printer readiness and current mesh availability.
+- Recheck profile ownership before refreshing a mesh and read the latest mesh before opening saved profiles.
+- Update connection controls tests to use the real probing review.
+
+## [7.3.181-dev] - 2026-11-25
+
+- Isolate Files row thumbnails by saved printer connection and file revision.
+- Use the current Moonraker file size and modification time when reusing a File Details thumbnail. Fetch live when the identity is unavailable.
+
+## [7.3.180-dev] - 2026-11-24
+
+- Retire RAM and SD previews when a printer connection changes, even when the host and port stay the same. Profile names and camera edits retain their previews.
+- Save a non-secret profile revision with new SD previews so they remain tied to the same saved connection after restart.
+
+## [7.3.179-dev] - 2026-11-24
+
+- Match inactive chooser-card previews to the observed G-code path. Read the path and status together, and clear image retry backoff when the observed file changes.
+- Preserve the last confirmed observation after a single missed probe and reject results from before an inactive connection edit.
+
+## [7.3.178-dev] - 2026-11-24
+
+- Dashboard, Printer, and the active chooser card match cached previews to the current G-code path. Keep matching images across retries and avoid rebinding unchanged Dashboard previews.
+- Remove the old Dashboard image when a print ends without interrupting an open File Details preview. Fullscreen preview opens the file actually pictured.
+
+## [7.3.177-dev] - 2026-11-24
+
+- Save each profile preview and its identity in one record. Recover the previous record across a failed FAT replacement and continue reading older SD caches.
+- Reject saves after a connection edit, serialize SD work per profile, and move saved preview deletion off the display thread.
+
+## [7.3.176-dev] - 2026-11-24
+
+- Fetch live print thumbnail metadata in the download worker and decode SD-restored previews without holding the display lock.
+- Treat consecutive prints of the same file as separate preview requests and reject downloads and renders from the older print.
+
+## [7.3.175-dev] - 2026-11-24
+
+- Decode PNGs for active prints and File Details off the display lock. Reuse the decoded pixels across preview surfaces and persist the snapshot from the worker.
+- Keep only the latest waiting preview and discard results when the request or printer changes. Browsing files during a print leaves its preview intact.
+
+## [7.3.174-dev] - 2026-11-22
+
+- Decode and scale PNGs for fullscreen previews and inactive printers in the chooser without holding the display lock.
+- Skip fullscreen decoding when the preview closed during download, reject stale results after decoding, and synchronize worker access to the chooser preview cache.
+
+## [7.3.173-dev] - 2026-11-22
+
+- Decode Files row PNG previews in the worker without holding the display lock. Keep the same aspect fit and RGB565 cache.
+- Cancel queued thumbnails when leaving or refreshing Files and reject stale results. Reuse completed previews for unchanged files.
+
+## [7.3.172-dev] - 2026-11-22
+
+- Telemetry charts stop reading history once they reach the selected time window and defer routine plot rebuilds during scrolling.
+- Keep the held graph and selected tool through a temporary disconnect. Reject offline samples even if the last live-data flag has not cleared.
+
+## [7.3.171-dev] - 2026-11-22
+
+- Append small bursts of Console lines without rewriting retained history, even when the buffer wraps or a filter is active.
+- Pause Console list updates during touch scrolling, then pick up new lines on the next refresh.
+
+## [7.3.170-dev] - 2026-11-22
+
+- Parse Moonraker file lists in the background so large JSON responses do not block touch input during parsing.
+- Defer file list changes during a press, scroll, or search, and coalesce server notifications while a load is already in progress.
+
+## [7.3.169-dev] - 2026-11-21
+
+- Update Event History from a consistent snapshot and retain existing rows while new events arrive, including when the bounded log is full.
+- Show unavailable speed, flow, and toolhead positions as dashes instead of stale or invalid values; skip unchanged Printer telemetry labels.
+
+## [7.3.168-dev] - 2026-11-20
+
+- Keep the visible notice and its buttons in place when another notice queues behind it. Urgent faults still take priority.
+- Skip unchanged Dashboard readings, elapsed/remaining text, Printer progress and Wi-Fi status updates to avoid unnecessary redraw work.
+
+## [7.3.167-dev] - 2026-11-20
+
+- Service due touchscreen polls before UI refresh work so a short tap is less likely to be missed when both are ready at the same time.
+
+## [7.3.166-dev] - 2026-11-20
+
+- The first touch wakes a blanked panel even if a printer-offline notice appeared while it was blanked. A held wake touch cannot activate the notice.
+
+## [7.3.165-dev] - 2026-11-20
+
+- Studio Dashboard and Printer use the two-nozzle text style for bed and single-nozzle targets while leaving their current readings at 48 px.
+
 ## [7.3.164-dev] - 2026-11-20
 
 - Keep the Studio bed temperature at the single-nozzle size on both Dashboard and Printer.

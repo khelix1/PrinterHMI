@@ -47,8 +47,8 @@ void bsp_display_unlock(void){}
 const char *esp_err_to_name(esp_err_t e){(void)e;return "TIMEOUT";}
 void thumbnail_manager_url_encode(const char*a,char*b,size_t n){snprintf(b,n,"%s",a);}
 bool moonraker_fetch_file_metadata(const char*h,int port,const char*k,const char*file,char*body,size_t n,int*code,esp_err_t*error){(void)h;(void)port;(void)k;(void)file;requests++;*code=200;*error=ESP_OK;snprintf(body,n,"metadata");if(switch_during_request)profile++;return true;}
-bool printer_files_build_metadata_text(const char*f,const char*body,char*thumb,size_t tn,char*metadata,size_t mn){(void)f;(void)body;snprintf(thumb,tn,"preview.png");snprintf(metadata,mn,"Details");return true;}
-static void ready(const char*f,bool ok,const char*m,const char*t){assert(f&&ok&&m&&t);callbacks++;}
+bool printer_files_build_metadata_text(const char*f,const char*body,char*thumb,size_t tn,char*metadata,size_t mn,files_preview_revision_t *revision){(void)revision;(void)f;(void)body;snprintf(thumb,tn,"preview.png");snprintf(metadata,mn,"Details");return true;}
+static void ready(const char*f,bool ok,const char*m,const char*t,files_preview_revision_t revision){(void)revision;assert(f&&ok&&m&&t);callbacks++;}
 static void run(void){void*arg=worker_arg;worker_arg=NULL;worker(arg);}
 int main(void){assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));run();assert(callbacks==1&&requests==1);assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));profile++;run();assert(callbacks==1&&requests==1);
 assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));switch_during_request=true;run();assert(callbacks==1);switch_during_request=false;
@@ -75,9 +75,30 @@ bool custom_theme_metric_override(int32_t a,int32_t b,int32_t c,int32_t*d){(void
 bool custom_theme_accent_override(uint8_t a,uint32_t*b){(void)a;(void)b;return false;}
 bool custom_theme_surface_opacity(uint8_t*a){(void)a;return false;}
 int main(void){lv_init();lv_display_t*d=lv_display_create(1024,600);s.command=send;s.owner_generation=profile;s.popup=lv_obj_create(lv_screen_active());lv_obj_add_event_cb(s.popup,mesh_deleted,LV_EVENT_DELETE,NULL);s.connection_timer=lv_timer_create(mesh_connection_refresh,250,NULL);s.stats=lv_label_create(s.popup);s.calibrate_button=lv_button_create(s.popup);live=(moonraker_state_t){.moonraker_ok=true,.live_data_ok=true};strcpy(live.printer_state,"ready");mesh_connection_refresh(NULL);assert(!lv_obj_has_state(s.calibrate_button,LV_STATE_DISABLED));
-for(unsigned i=0;i<4;i++){live.moonraker_ok=i!=0;live.live_data_ok=i!=1;strcpy(live.printer_state,i==2?"printing":"ready");if(i==3)profile++;mesh_connection_refresh(NULL);assert(lv_obj_has_state(s.calibrate_button,LV_STATE_DISABLED));confirm_calibrate_cb(NULL);assert(!sent);lv_obj_clean(lv_layer_top());}
-live.moonraker_ok=live.live_data_ok=true;strcpy(live.printer_state,"ready");s.owner_generation=profile;mesh_connection_refresh(NULL);confirm_calibrate_cb(NULL);assert(sent==1);
-ui_bed_mesh_profiles_init(s.popup,send,NULL);ui_bed_mesh_profiles_update(&(bed_mesh_snapshot_t){.valid=true});assert(profile_command_ready(NULL));profile_state.actions[0]=lv_button_create(s.popup);watch_profile_ref(profile_state.actions[0]);ui_bed_mesh_profiles_refresh_availability();assert(!lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED));profile++;ui_bed_mesh_profiles_refresh_availability();assert(lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED));assert(!profile_command_ready(NULL));lv_obj_clean(lv_layer_top());ui_bed_mesh_profiles_close();
-for(unsigned theme=0;theme<5;theme++){ui_theme_set_active(theme);ui_theme_set_accessibility((ui_accessibility_t){.large_text=true});ui_bed_mesh_profiles_init(s.popup,send,NULL);ui_bed_mesh_profiles_update(&(bed_mesh_snapshot_t){.valid=true});ui_bed_mesh_profiles_show_cb(NULL);assert(profile_state.profile_popup && profile_state.actions[0]);live.moonraker_ok=false;ui_bed_mesh_profiles_refresh_availability();assert(lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED)&&strstr(lv_label_get_text(profile_state.connection_label),"Offline"));live.moonraker_ok=true;ui_bed_mesh_profiles_refresh_availability();assert(!lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED));snprintf(profile_state.pending_profile_name,sizeof(profile_state.pending_profile_name),"%s","default");show_profile_confirmation(false);assert(profile_state.profile_confirm && profile_state.actions[3]);live.moonraker_ok=false;ui_bed_mesh_profiles_refresh_availability();assert(lv_obj_has_state(profile_state.actions[3],LV_STATE_DISABLED));live.moonraker_ok=true;ui_bed_mesh_profiles_refresh_availability();assert(!lv_obj_has_state(profile_state.actions[3],LV_STATE_DISABLED));lv_obj_delete(profile_state.profile_confirm);assert(!profile_state.profile_confirm&&!profile_state.actions[3]&&!profile_state.pending_profile_name[0]);lv_obj_delete(profile_state.profile_popup);assert(!profile_state.profile_popup&&!profile_state.actions[0]&&!profile_state.connection_label);}
+for(unsigned i=0;i<4;i++){
+ live.moonraker_ok=live.live_data_ok=true;strcpy(live.printer_state,"ready");
+ s.owner_generation=profile;mesh_connection_refresh(NULL);
+ calibrate_cb(NULL);assert(s.calibrate_confirm&&s.calibrate_start);
+ live.moonraker_ok=i!=0;live.live_data_ok=i!=1;
+ strcpy(live.printer_state,i==2?"printing":"ready");if(i==3)profile++;
+ /* Change state after opening the review and before its next timer tick. */
+ lv_obj_send_event(s.calibrate_start,LV_EVENT_CLICKED,NULL);
+ assert(!sent&&s.calibrate_confirm&&lv_obj_has_state(s.calibrate_start,LV_STATE_DISABLED));
+ mesh_connection_refresh(NULL);assert(lv_obj_has_state(s.calibrate_button,LV_STATE_DISABLED));
+ close_calibrate_confirm_cb(NULL);
+}
+live.moonraker_ok=live.live_data_ok=true;strcpy(live.printer_state,"ready");s.owner_generation=profile;
+mesh_connection_refresh(NULL);confirm_calibrate_cb(NULL);assert(!sent);
+calibrate_cb(NULL);assert(s.calibrate_start);lv_obj_send_event(s.calibrate_start,LV_EVENT_CLICKED,NULL);
+assert(sent==1&&!s.calibrate_confirm);
+bed_mesh_profile_name_t name="default";
+bed_mesh_snapshot_t mesh={.valid=true,.profile_count=1,.profile_names=&name};
+strcpy(mesh.profile_name,name);
+ui_bed_mesh_profiles_init(s.popup,send,NULL);ui_bed_mesh_profiles_update(&mesh);assert(profile_command_ready(NULL));
+profile_state.actions[0]=lv_button_create(s.popup);watch_profile_ref(profile_state.actions[0]);ui_bed_mesh_profiles_refresh_availability();
+assert(!lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED));profile++;ui_bed_mesh_profiles_refresh_availability();
+assert(lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED));assert(!profile_command_ready(NULL));
+lv_obj_delete(profile_state.actions[0]);ui_bed_mesh_profiles_close();
+for(unsigned theme=0;theme<5;theme++){ui_theme_set_active(theme);ui_theme_set_accessibility((ui_accessibility_t){.large_text=true});ui_bed_mesh_profiles_init(s.popup,send,NULL);ui_bed_mesh_profiles_update(&mesh);ui_bed_mesh_profiles_show_cb(NULL);assert(profile_state.profile_popup && profile_state.actions[0]);live.moonraker_ok=false;ui_bed_mesh_profiles_refresh_availability();assert(lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED)&&strstr(lv_label_get_text(profile_state.connection_label),"Offline"));live.moonraker_ok=true;ui_bed_mesh_profiles_refresh_availability();assert(!lv_obj_has_state(profile_state.actions[0],LV_STATE_DISABLED));snprintf(profile_state.pending_profile_name,sizeof(profile_state.pending_profile_name),"%s","default");show_profile_confirmation(false);assert(profile_state.profile_confirm && profile_state.actions[3]);live.moonraker_ok=false;ui_bed_mesh_profiles_refresh_availability();assert(lv_obj_has_state(profile_state.actions[3],LV_STATE_DISABLED));live.moonraker_ok=true;ui_bed_mesh_profiles_refresh_availability();assert(!lv_obj_has_state(profile_state.actions[3],LV_STATE_DISABLED));lv_obj_delete(profile_state.profile_confirm);assert(!profile_state.profile_confirm&&!profile_state.actions[3]&&!profile_state.pending_profile_name[0]);lv_obj_delete(profile_state.profile_popup);assert(!profile_state.profile_popup&&!profile_state.actions[0]&&!profile_state.connection_label);}
 ui_bed_mesh_profiles_close();lv_obj_delete(s.popup);assert(!s.popup&&!s.connection_timer&&!s.buf&&!s.values);memset(&s,0,sizeof(s));lv_display_delete(d);lv_deinit();puts("PASS: Bed Mesh disabled/restored calibration, blocked stale/offline/busy confirmations and profile command ownership");}
 #endif

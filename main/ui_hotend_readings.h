@@ -49,6 +49,31 @@ static inline void ui_hotend_create_readings(lv_obj_t *parent, lv_obj_t **labels
     }
 }
 
+/* Keep the font stable across changing telemetry values. */
+static inline const lv_font_t *ui_hotend_reading_base_font(
+    const ui_hotend_layout_t *layout, size_t count)
+{
+    int columns = count == 2 ? layout->two_columns : layout->many_columns;
+    int rows = ((int)count + columns - 1) / columns;
+    int cell = layout->width / columns;
+    int pitch = layout->height / rows;
+    const lv_font_t *preferred = count == 2 ? layout->two_font : layout->many_font;
+    const lv_font_t *candidates[] = {preferred, &lv_font_montserrat_28,
+        &lv_font_montserrat_24, &lv_font_montserrat_22, &lv_font_montserrat_20,
+        &lv_font_montserrat_18, &lv_font_montserrat_16, &lv_font_montserrat_14,
+        &lv_font_montserrat_12};
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        if (candidates[i]->line_height > preferred->line_height ||
+            candidates[i]->line_height > pitch) continue;
+        const lv_font_t *candidate = ui_font_with_fallback(candidates[i]);
+        lv_point_t size;
+        lv_text_get_size(&size, "T3 888.8/888.8°", candidate, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (size.x > cell - 6) continue;
+        return candidates[i];
+    }
+    return &lv_font_montserrat_12;
+}
+
 /* Lay out the tools when the catalog size changes. Fit the widest ordinary
  * reading up front so the font doesn't jump while temperatures move. */
 static inline void ui_hotend_layout_readings(lv_obj_t *const *labels,
@@ -60,22 +85,7 @@ static inline void ui_hotend_layout_readings(lv_obj_t *const *labels,
     int rows = ((int)count + columns - 1) / columns;
     int cell = layout->width / columns;
     int pitch = layout->height / rows;
-    const lv_font_t *preferred = count == 2 ? layout->two_font : layout->many_font;
-    const lv_font_t *candidates[] = {preferred, &lv_font_montserrat_28,
-        &lv_font_montserrat_24, &lv_font_montserrat_22, &lv_font_montserrat_20,
-        &lv_font_montserrat_18, &lv_font_montserrat_16, &lv_font_montserrat_14,
-        &lv_font_montserrat_12};
-    const lv_font_t *font = ui_font_with_fallback(&lv_font_montserrat_12);
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-        if (candidates[i]->line_height > preferred->line_height ||
-            candidates[i]->line_height > pitch) continue;
-        const lv_font_t *candidate = ui_font_with_fallback(candidates[i]);
-        lv_point_t size;
-        lv_text_get_size(&size, "T3 888.8/888.8°", candidate, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        if (size.x > cell - 6) continue;
-        font = candidate;
-        break;
-    }
+    const lv_font_t *font = ui_font_with_fallback(ui_hotend_reading_base_font(layout, count));
     for (size_t i = 0; i < count; ++i) {
         lv_obj_t *label = labels[i];
         if (!label) continue;

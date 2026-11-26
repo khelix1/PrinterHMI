@@ -1,3 +1,4 @@
+#include "files_preview_identity.h"
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <errno.h>
@@ -23,16 +24,19 @@ static int close_fixture(FILE *f){int r=fclose(f);return fail_close?EOF:r;}
 #undef fwrite
 #undef fclose
 int main(void){
-    uint64_t key=files_row_rgb_key("printer.local",7125,"folder/job.gcode",10000,12345);
-    assert(key&&key==files_row_rgb_key("printer.local",7125,"folder/job.gcode",10000,12345));
-    assert(key!=files_row_rgb_key("other.local",7125,"folder/job.gcode",10000,12345));
-    assert(key!=files_row_rgb_key("printer.local",7126,"folder/job.gcode",10000,12345));
-    assert(key!=files_row_rgb_key("printer.local",7125,"other/job.gcode",10000,12345));
-    assert(key!=files_row_rgb_key("printer.local",7125,"folder/job.gcode",10001,12345));
-    assert(key!=files_row_rgb_key("printer.local",7125,"folder/job.gcode",10000,12346));
-    assert(!files_row_rgb_key("printer.local",7125,"job",100,0)&&!files_row_rgb_key("printer.local",7125,"job",0,100));
-    assert(!files_row_rgb_key("",7125,"job",100,100)&&!files_row_rgb_key("printer.local",0,"job",100,100));
-    assert(!files_row_rgb_key("printer.local",7125,"job",INFINITY,100)&&!files_row_rgb_key("printer.local",7125,"job",100,NAN));
+    uint64_t key=files_preview_key("printer.local",7125,0,0,"folder/job.gcode",(files_preview_revision_t){10000,12345});
+    assert(key!=files_preview_key("printer.local",7125,1,0,"folder/job.gcode",(files_preview_revision_t){10000,12345}));
+    assert(key!=files_preview_key("printer.local",7125,0,1,"folder/job.gcode",(files_preview_revision_t){10000,12345}));
+    assert(!files_preview_key("printer.local",7125,0,UINT32_MAX,"folder/job.gcode",(files_preview_revision_t){10000,12345}));
+    assert(key&&key==files_preview_key("printer.local",7125,0,0,"folder/job.gcode",(files_preview_revision_t){10000,12345}));
+    assert(key!=files_preview_key("other.local",7125,0,0,"folder/job.gcode",(files_preview_revision_t){10000,12345}));
+    assert(key!=files_preview_key("printer.local",7126,0,0,"folder/job.gcode",(files_preview_revision_t){10000,12345}));
+    assert(key!=files_preview_key("printer.local",7125,0,0,"other/job.gcode",(files_preview_revision_t){10000,12345}));
+    assert(key!=files_preview_key("printer.local",7125,0,0,"folder/job.gcode",(files_preview_revision_t){10001,12345}));
+    assert(key!=files_preview_key("printer.local",7125,0,0,"folder/job.gcode",(files_preview_revision_t){10000,12346}));
+    assert(!files_preview_key("printer.local",7125,0,0,"job",(files_preview_revision_t){100,0})&&!files_preview_key("printer.local",7125,0,0,"job",(files_preview_revision_t){0,100}));
+    assert(!files_preview_key("",7125,0,0,"job",(files_preview_revision_t){100,100})&&!files_preview_key("printer.local",0,0,0,"job",(files_preview_revision_t){100,100}));
+    assert(!files_preview_key("printer.local",7125,0,0,"job",(files_preview_revision_t){INFINITY,100})&&!files_preview_key("printer.local",7125,0,0,"job",(files_preview_revision_t){100,NAN}));
     enum{COUNT=96*96};uint16_t pixels[COUNT],readback[COUNT+2];for(unsigned i=0;i<COUNT;i++)pixels[i]=(uint16_t)(i*31);
     readback[0]=0x1234;readback[COUNT+1]=0xabcd;int w=1,h=1;
     assert(!files_row_rgb_load(key,readback+1,COUNT,&w,&h)&&!w&&!h);

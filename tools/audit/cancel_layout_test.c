@@ -38,6 +38,14 @@ static void lifetime_checks(void)
  lv_obj_t *review=s_cancel_confirm_popup;ui_printer_popups_show_cancel(NULL);assert(s_cancel_confirm_popup==review&&s_cancel_send==send);
  accept=true;mode=1;confirm_cancel_cb(NULL);assert(sends==before+2&&!s_cancel_confirm_popup&&!s_cancel_status&&!s_cancel_send);
  confirm_cancel_cb(NULL);assert(sends==before+2);ui_printer_popups_show_cancel(send);confirm_cancel_cb(NULL);assert(sends==before+2&&strstr(lv_label_get_text(s_cancel_status),"already sent"));lv_tick_inc(5000);confirm_cancel_cb(NULL);assert(sends==before+3&&!s_cancel_confirm_popup);
+ reset();ui_printer_popups_show_cancel(send);before=sends;assert(s_print_review_timer&&s_cancel_action);
+ fixture.moonraker_ok=false;print_review_tick(NULL);
+ assert(lv_obj_has_state(s_cancel_action,LV_STATE_DISABLED)&&strstr(lv_label_get_text(s_cancel_status),"Offline"));
+ lv_obj_send_event(s_cancel_action,LV_EVENT_CLICKED,NULL);assert(sends==before);
+ fixture.moonraker_ok=true;print_review_tick(NULL);assert(!lv_obj_has_state(s_cancel_action,LV_STATE_DISABLED));
+ fixture.print_job_revision++;print_review_tick(NULL);
+ assert(lv_obj_has_state(s_cancel_action,LV_STATE_DISABLED)&&strstr(lv_label_get_text(s_cancel_status),"Print changed"));
+ close_cancel_confirm_cb(NULL);assert(!s_print_review_timer);
  for(unsigned during=2;during<=6;during++){
   reset();ui_printer_popups_set_control_sender(checked_send);ui_printer_popups_show_cancel(send);before=sends;mode=during;confirm_cancel_cb(NULL);assert(sends==before+1&&!s_cancel_dispatching);
   if(during==2)assert(!s_cancel_confirm_popup&&!s_cancel_status&&!s_cancel_send);

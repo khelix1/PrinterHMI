@@ -9,16 +9,19 @@
 #include <string.h>
 static bool s_got_ip=true,accept_start;
 static char moonraker_status[160];
-static int nav,created,restored,closed,feedback,submitted;
+static int nav,created,restored,closed,feedback,submitted,unconfirmed;
+static bool uncertain_start;
 static const char *moonraker_config_host(void){return "test.invalid";}
 static int moonraker_config_port(void){return 7125;}
 static const char *moonraker_config_api_key(void){return "test-key";}
 static void close_printer_file_detail_popup(void){++closed;}
 static void ui_files_print_feedback(const char *text){assert(text && text[0]);++feedback;}
+static void ui_files_print_unconfirmed(void){++unconfirmed;}
 void ui_shell_set_active_nav(int index){nav=index;}
 static void ui_dashboard_create(void){++created;}
 static void dashboard_restore_active_profile_preview(void){++restored;}
-bool printer_file_controller_start_file(bool network,const char *host,int port,const char *key,const char *filename,char *status,size_t size){
+bool printer_file_controller_start_file(bool network,const char *host,int port,const char *key,const char *filename,char *status,size_t size,bool *uncertain){
+ *uncertain=uncertain_start;
  assert(!strcmp(filename,"folder/reviewed.gcode"));++submitted;assert(!strcmp(host,"test.invalid") && port==7125 && !strcmp(key,"test-key"));
  if(!network || !accept_start){snprintf(status,size,"Print not started");return false;}
  return true;
@@ -40,6 +43,9 @@ int main(void){
  nav=UI_SHELL_PAGE_FILES;accept_start=false;printer_file_detail_start_bridge("folder/reviewed.gcode");assert(nav==UI_SHELL_PAGE_FILES && !created && !closed && feedback==1);
  accept_start=true;s_got_ip=false;printer_file_detail_start_bridge("folder/reviewed.gcode");assert(nav==UI_SHELL_PAGE_FILES && !created && !closed && feedback==2);
  s_got_ip=true;printer_file_detail_start_bridge("folder/reviewed.gcode");assert(nav==UI_SHELL_PAGE_DASHBOARD && created==1 && restored==1 && closed==1 && submitted==3);
+ nav=UI_SHELL_PAGE_FILES;accept_start=false;uncertain_start=true;
+ assert(!printer_file_detail_start_bridge("folder/reviewed.gcode"));
+ assert(nav==UI_SHELL_PAGE_FILES&&unconfirmed==1&&feedback==2&&closed==1);
  g_moonraker_filament_state=calloc(1,sizeof(*g_moonraker_filament_state));g_moonraker_exclude_state=calloc(1,sizeof(*g_moonraker_exclude_state));assert(g_moonraker_filament_state&&g_moonraker_exclude_state);
  moonraker_state_t state={.moonraker_ok=true,.live_data_ok=true,.capabilities={.has_exclude_object=true}};
  moonraker_filament_state_t filament={0};bool excluded[2]={false,false};

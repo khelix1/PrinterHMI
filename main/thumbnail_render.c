@@ -1,6 +1,11 @@
 #include "thumbnail_render.h"
 
 #include <stddef.h>
+#include <string.h>
+
+#if LV_USE_LODEPNG
+#include "libs/lodepng/lodepng.h"
+#endif
 
 #include "draw/lv_image_decoder_private.h"
 
@@ -225,3 +230,96 @@ bool thumbnail_render_to_rgb565_aspect(const lv_image_dsc_t *image,
     *width = *height = 0;
     return render_rgb565(image, destination, max_width, max_height, width, height);
 }
+
+#if LV_USE_LODEPNG
+bool thumbnail_render_is_png(const uint8_t *data, size_t size)
+{
+    static const uint8_t signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
+    return data && size >= sizeof(signature) && !memcmp(data, signature, sizeof(signature));
+}
+
+static bool render_png_rgb565(const uint8_t *data, size_t size,
+    uint16_t *destination, int max_width, int max_height, int *width, int *height)
+{
+    if (!data || !destination || max_width <= 0 || max_height <= 0) return false;
+
+    /* LVGL 9.5's LodePNG returns a draw buffer containing RGBA bytes. It
+     * requires initialized draw buffer handlers, but does not use the
+     * shared image decoder list or cache. */
+    LodePNGState state;
+    lodepng_state_init(&state);
+    state.info_raw.colortype = LCT_RGBA;
+    state.info_raw.bitdepth = 8;
+    state.decoder.read_text_chunks = 0;
+    state.decoder.max_icc_size = 256 * 1024;
+
+    unsigned sw = 0, sh = 0;
+    unsigned char *decoded = NULL;
+    unsigned error = lodepng_inspect(&sw, &sh, &state, data, size);
+    if (!error && sw && sh && sw <= 2048 && sh <= 2048 && sw * sh <= 1024 * 1024) {
+        /* 16-bit RGBA plus row filters and Adam7 pass overhead. */
+        state.decoder.zlibsettings.max_output_size = 8u * sw * sh + 2u * sh + 8u;
+        error = lodepng_decode(&decoded, &sw, &sh, &state, data, size);
+    }
+    lodepng_state_cleanup(&state);
+    lv_draw_buf_t *buffer = (lv_draw_buf_t *)decoded;
+    if (error || !buffer || !buffer->data) {
+        if (buffer) lv_draw_buf_destroy(buffer);
+        return false;
+    }
+
+    int w = max_width;
+    int64_t fitted_height = (int64_t)sh * w / sw;
+    int h = max_height;
+    if (fitted_height > max_height) {
+        w = (int)((int64_t)sw * h / sh);
+    } else {
+        h = (int)fitted_height;
+    }
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    bool packed = width && height;
+    size_t stride = packed ? w : max_width;
+    if (!packed) {
+        memset(destination, 0, (size_t)max_width * max_height * sizeof(*destination));
+        destination += (size_t)((max_height - h) / 2) * stride + (max_width - w) / 2;
+    }
+
+    /* Advance source X by the quotient and remainder instead of dividing
+     * for every destination pixel (up to 900 x 520 in the lightbox). */
+    unsigned step = sw / (unsigned)w;
+    unsigned remainder = sw % (unsigned)w;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *row = buffer->data + ((int64_t)y * sh / h) * buffer->header.stride;
+        uint16_t *out = destination + (size_t)y * stride;
+        unsigned sx = 0, fraction = 0;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t *pixel = row + sx * 4;
+            out[x] = thumbnail_render_rgb565_from_rgb(pixel[0], pixel[1], pixel[2]);
+            sx += step;
+            fraction += remainder;
+            if (fraction >= (unsigned)w) {
+                fraction -= (unsigned)w;
+                ++sx;
+            }
+        }
+    }
+    lv_draw_buf_destroy(buffer);
+    if (packed) { *width = w; *height = h; }
+    return true;
+}
+
+bool thumbnail_render_png_rgb565_aspect(const uint8_t *data, size_t size,
+    uint16_t *destination, int max_width, int max_height, int *width, int *height)
+{
+    if (!width || !height) return false;
+    *width = *height = 0;
+    return render_png_rgb565(data, size, destination, max_width, max_height, width, height);
+}
+
+bool thumbnail_render_png_rgb565_fit(const uint8_t *data, size_t size,
+    uint16_t *destination, int width, int height)
+{
+    return render_png_rgb565(data, size, destination, width, height, NULL, NULL);
+}
+#endif

@@ -20,17 +20,20 @@ bool custom_theme_color_override(uint32_t a,uint32_t b,uint32_t c,uint32_t*d){(v
 bool custom_theme_metric_override(int32_t a,int32_t b,int32_t c,int32_t*d){(void)a;(void)b;(void)c;(void)d;return false;}
 bool custom_theme_accent_override(uint8_t a,uint32_t*b){(void)a;(void)b;return false;}
 bool custom_theme_surface_opacity(uint8_t*a){(void)a;return false;}
-size_t operator_event_log_count(void){return event_count;}
-bool operator_event_log_get(size_t index,operator_event_t *out)
+bool operator_event_log_snapshot(operator_event_t events[OPERATOR_EVENT_LOG_CAPACITY], size_t known_count, uint32_t known_latest, size_t *count)
 {
     unsigned hook=read_hook;read_hook=0;
     if(hook==1)ui_event_history_popup_close();
     if(hook==2){ui_event_history_popup_close();ui_event_history_popup_show();}
     if(hook==3)refresh_timer_cb(NULL);
     if(hook==4)lv_obj_delete(s_list);
-    if(index>=event_count)return false;
-    *out=(operator_event_t){.sequence=sequence-(uint32_t)index,.uptime_seconds=100+(uint32_t)index,.level=index%3};
-    snprintf(out->message,sizeof(out->message),"Sermoon D1: connection or command needs review. A complete long event message stays readable with large text.");
+    *count=event_count;
+    if(known_count==event_count && known_latest==(event_count?sequence:0))return false;
+    for(size_t i=0;i<event_count;i++){
+        uint32_t id=sequence-(uint32_t)(event_count-1-i);
+        events[i]=(operator_event_t){.sequence=id,.uptime_seconds=id,.level=id%3};
+        snprintf(events[i].message,sizeof(events[i].message),"Sermoon D1: connection or command needs review. A complete long event message stays readable with large text.");
+    }
     return true;
 }
 void operator_event_log_clear(void){event_count=0;if(clear_hook){clear_hook=0;ui_event_history_popup_close();}}
@@ -98,7 +101,15 @@ int main(void)
         follow_cb(NULL);assert(!s_follow_live&&lv_obj_has_state(s_follow_button,LV_STATE_CHECKED));lv_obj_scroll_to_y(s_list,0,LV_ANIM_OFF);
         sequence++;refresh_timer_cb(s_refresh_timer);assert(s_rendered_sequence==100&&first==lv_obj_get_child(s_list,0));
         ui_event_history_popup_show();assert(!s_follow_live&&first==lv_obj_get_child(s_list,0));
-        follow_cb(NULL);assert(s_follow_live&&s_rendered_sequence==101&&!lv_obj_has_state(s_follow_button,LV_STATE_CHECKED));check_layout();
+        lv_obj_t *retained=lv_obj_get_child(s_list,1);
+        lv_obj_t *old_latest=lv_obj_get_child(s_list,-1);
+        follow_cb(NULL);assert(retained==lv_obj_get_child(s_list,0)&&old_latest==lv_obj_get_child(s_list,38));
+        assert(s_follow_live&&s_rendered_sequence==101&&!lv_obj_has_state(s_follow_button,LV_STATE_CHECKED));check_layout();
+        lv_obj_t *before_gap=lv_obj_get_child(s_list,0);
+        lv_obj_set_user_data(before_gap,before_gap);
+        sequence+=40;refresh_timer_cb(s_refresh_timer);
+        assert(s_rendered_sequence==141 && lv_obj_get_child_count(s_list)==40);
+        assert(!lv_obj_get_user_data(lv_obj_get_child(s_list,0)));
         clear_cb(NULL);assert(!event_count&&lv_obj_get_child_count(s_list)==1);check_layout();
         lv_obj_delete(s_popup);assert(!s_popup&&!s_list&&!s_refresh_timer&&!s_follow_button);
         event_count=2;sequence++;ui_event_history_popup_show();read_hook=1;sequence++;refresh_timer_cb(NULL);assert(!s_popup&&!s_list&&!s_refresh_timer);

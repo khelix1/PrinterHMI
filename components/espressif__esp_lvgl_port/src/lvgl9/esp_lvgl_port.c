@@ -238,6 +238,15 @@ static void lvgl_port_task(void *arg)
                 xSemaphoreGive(lvgl_port_ctx.timer_mux);
             }
 
+#ifdef ESP_LVGL_PORT_TOUCH_COMPONENT
+            /* Sample due polled touch before rendering or application
+             * timers can delay the next opportunity to see a short tap. */
+            for (indev = lv_indev_get_next(NULL); indev != NULL;
+                 indev = lv_indev_get_next(indev)) {
+                lvgl_port_touch_poll_if_due(indev);
+            }
+#endif
+
             /* Handle LVGL */
             task_delay_ms = lv_timer_handler();
             lvgl_port_unlock();

@@ -1,6 +1,7 @@
 #include "files_row_preview.h"
 #include "files_row_rgb_cache.h"
 #include "moonraker_config_controller.h"
+#include "files_preview_identity.h"
 
 #include <stdint.h>
 #include <math.h>
@@ -94,12 +95,21 @@ static bool ensure_runtime(void)
     return s_slots && s_lock && s_queue;
 }
 
-static bool preview_job_current(const row_preview_job_t *job,const char *file){
-    xSemaphoreTake(s_lock,portMAX_DELAY);
-    bool current=job->slot>=0&&job->slot<ROW_PREVIEW_SLOT_COUNT&&job->generation==s_generation&&
-        s_slots[job->slot].generation==job->generation&&s_slots[job->slot].state==ROW_PREVIEW_LOADING&&
-        !strcmp(s_slots[job->slot].file,file)&&s_profile_generation==moonraker_config_generation();
-    xSemaphoreGive(s_lock);return current;
+static bool preview_job_current_locked(const row_preview_job_t *job, const char *file)
+{
+    return job->slot >= 0 && job->slot < ROW_PREVIEW_SLOT_COUNT &&
+        job->generation == s_generation && s_slots[job->slot].generation == job->generation &&
+        s_slots[job->slot].state == ROW_PREVIEW_LOADING &&
+        !strcmp(s_slots[job->slot].file, file) &&
+        s_profile_generation == moonraker_config_generation();
+}
+
+static bool preview_job_current(const row_preview_job_t *job, const char *file)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool current = preview_job_current_locked(job, file);
+    xSemaphoreGive(s_lock);
+    return current;
 }
 
 static bool fetch_preview_png(
@@ -182,15 +192,19 @@ static bool fetch_preview_png(
 static void publish_preview_result(const row_preview_job_t *job, const char *file,
     uint16_t **rendered, bool rendered_ok, int width, int height)
 {
-    if (!bsp_display_lock(0)) return;
+    if (!rendered_ok) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (preview_job_current_locked(job, file))
+            s_slots[job->slot].state = ROW_PREVIEW_FAILED;
+        xSemaphoreGive(s_lock);
+        return;
+    }
+    if (!preview_job_current(job, file) || !bsp_display_lock(0)) return;
     const lv_image_dsc_t *ready_image = NULL;
     files_row_preview_ready_cb_t ready_cb = NULL;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool current = s_profile_generation == moonraker_config_generation() && job->slot >= 0 && job->slot < ROW_PREVIEW_SLOT_COUNT &&
-        job->generation == s_generation &&
-        s_slots[job->slot].generation == job->generation &&
-        strcmp(s_slots[job->slot].file, file) == 0;
-    if (current && rendered_ok && *rendered && width > 0 && height > 0 &&
+    bool current = preview_job_current_locked(job, file);
+    if (current && *rendered && width > 0 && height > 0 &&
         width <= ROW_PREVIEW_WIDTH && height <= ROW_PREVIEW_HEIGHT) {
         row_preview_slot_t *slot = &s_slots[job->slot];
         lv_image_cache_drop(&slot->image);
@@ -265,13 +279,24 @@ static void preview_worker(void *arg)
         bool fetched=!rendered_ok&&rendered&&preview_job_current(&job,file)&&
             fetch_preview_png(&job,host,port,api_key,file,&png,&png_size);
         if(fetched&&preview_job_current(&job,file)){
-            lv_image_dsc_t raw_png;memset(&raw_png,0,sizeof(raw_png));
-#if defined(LV_IMAGE_HEADER_MAGIC)
-            raw_png.header.magic=LV_IMAGE_HEADER_MAGIC;
+#if LV_USE_LODEPNG
+            if (thumbnail_render_is_png(png, png_size)) {
+                rendered_ok = thumbnail_render_png_rgb565_aspect(png, png_size,
+                    rendered, ROW_PREVIEW_WIDTH, ROW_PREVIEW_HEIGHT, &width, &height);
+            } else
 #endif
-            raw_png.header.cf=LV_COLOR_FORMAT_RAW;raw_png.data=png;raw_png.data_size=png_size;
-            if(bsp_display_lock(2500)){
-                if(preview_job_current(&job,file))rendered_ok=thumbnail_render_to_rgb565_aspect(&raw_png,rendered,ROW_PREVIEW_WIDTH,ROW_PREVIEW_HEIGHT,&width,&height);
+            if (bsp_display_lock(2500)) {
+                if (preview_job_current(&job, file)) {
+                    lv_image_dsc_t raw = {
+#if defined(LV_IMAGE_HEADER_MAGIC)
+                        .header.magic = LV_IMAGE_HEADER_MAGIC,
+#endif
+                        .header.cf = LV_COLOR_FORMAT_RAW,
+                        .data = png, .data_size = png_size,
+                    };
+                    rendered_ok = thumbnail_render_to_rgb565_aspect(&raw, rendered,
+                        ROW_PREVIEW_WIDTH, ROW_PREVIEW_HEIGHT, &width, &height);
+                }
                 bsp_display_unlock();
             }
             if(rendered_ok&&sd_available&&revision&&preview_job_current(&job,file))
@@ -305,8 +330,12 @@ void files_row_preview_begin(
     if(count>ROW_PREVIEW_SLOT_COUNT)count=ROW_PREVIEW_SLOT_COUNT;
     uint32_t profile=moonraker_config_generation();
     bool same=profile==s_profile_generation&&port==s_port&&!strcmp(s_host,host?host:"")&&!strcmp(s_api_key,api_key?api_key:"");
+    int profile_index = moonraker_config_active_profile_index();
+    uint32_t scope = moonraker_config_preview_scope(profile_index);
     uint64_t revisions[ROW_PREVIEW_SLOT_COUNT];
-    for(size_t i=0;i<count;i++)revisions[i]=files_row_rgb_key(host,port,entries[i].path,entries[i].size,entries[i].modified);
+    for(size_t i=0;i<count;i++)
+        revisions[i]=files_preview_key(host,port,profile_index,scope,entries[i].path,
+            (files_preview_revision_t){entries[i].size,entries[i].modified});
     s_generation++;if(!s_generation)s_generation=1;s_profile_generation=profile;
     strlcpy(s_host,host?host:"",sizeof(s_host));strlcpy(s_api_key,api_key?api_key:"",sizeof(s_api_key));
     s_port=port;s_sd_available=sd_available;s_ready_cb=ready_cb;
@@ -346,6 +375,16 @@ void files_row_preview_begin(
     }
 }
 
+void files_row_preview_suspend(void)
+{
+    if (!s_slots || !s_lock || !s_queue) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (++s_generation == 0) s_generation = 1;
+    s_ready_cb = NULL;
+    xQueueReset(s_queue);
+    xSemaphoreGive(s_lock);
+}
+
 void files_row_preview_request(const char *file)
 {
     if (!file || !file[0] || strlen(file) >= sizeof(s_slots[0].file) ||
@@ -361,7 +400,7 @@ void files_row_preview_request(const char *file)
     files_row_preview_ready_cb_t ready_cb = NULL;
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if(s_profile_generation!=moonraker_config_generation()){xSemaphoreGive(s_lock);return;}
+    if(!s_ready_cb || s_profile_generation!=moonraker_config_generation()){xSemaphoreGive(s_lock);return;}
 
     for (int index = 0; index < ROW_PREVIEW_SLOT_COUNT; ++index) {
         if (s_slots[index].generation == s_generation &&

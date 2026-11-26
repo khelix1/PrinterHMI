@@ -16,14 +16,6 @@ size_t thumbnail_session_metadata_info_size(void);
 void thumbnail_session_clear_selected_file(void);
 void thumbnail_session_clear_thumbnail_path(void);
 
-bool thumbnail_session_build_metadata(
-    const char *moonraker_host,
-    int moonraker_port,
-    const char *api_key,
-    const char *file,
-    char *out,
-    size_t out_size);
-
 void thumbnail_session_clear_png_buffer(void);
 void thumbnail_session_free_thumbnail(void);
 

@@ -125,10 +125,51 @@ static void nested_preview(void){preview(20);sleep_tap();assert(!ui_settings_res
 static void nested_save(void){release();sleep_tap();}
 static void retire_overlay(void){lv_obj_delete(s_sleep_wake_overlay);}
 static void pump(void){lv_tick_inc(20);lv_timer_handler();}
+static lv_indev_state_t touch_state=LV_INDEV_STATE_RELEASED;
+static unsigned notice_clicks;
+static void read_touch(lv_indev_t *input,lv_indev_data_t *data)
+{
+    (void)input;
+    data->point=(lv_point_t){32,32};
+    data->state=touch_state;
+}
+static void notice_clicked(lv_event_t *event){(void)event;notice_clicks++;}
+static void wake_over_new_notice(lv_indev_t *input)
+{
+    settings_enter_display_sleep();
+    assert(s_display_sleeping&&hardware_brightness==0);
+
+    /* A printer-offline notice is created after blanking. Its action must
+     * not intercept the first tap even when pressed over the button. */
+    lv_obj_t *notice=lv_button_create(lv_layer_top());
+    lv_obj_set_pos(notice,16,16);
+    lv_obj_set_size(notice,96,48);
+    lv_obj_add_event_cb(notice,notice_clicked,LV_EVENT_CLICKED,NULL);
+    lv_obj_update_layout(notice);
+    unsigned clicks=notice_clicks,sets=hardware_sets;
+    touch_state=LV_INDEV_STATE_PRESSED;
+    lv_indev_read(input);
+    assert(!s_display_sleeping&&hardware_brightness==70&&hardware_sets==sets+1);
+    pump(); /* The shield is removed while the finger is still down. */
+    lv_indev_read(input);
+    touch_state=LV_INDEV_STATE_RELEASED;
+    lv_indev_read(input);
+    assert(notice_clicks==clicks);
+    touch_state=LV_INDEV_STATE_PRESSED;
+    lv_indev_read(input);
+    touch_state=LV_INDEV_STATE_RELEASED;
+    lv_indev_read(input);
+    assert(notice_clicks==clicks+1);
+    lv_obj_delete(notice);
+}
 int main(void)
 {
     lv_init();lv_display_t *display=lv_display_create(1024,600);static uint8_t pixels[1024*20*2];
     lv_display_set_color_format(display,LV_COLOR_FORMAT_RGB565);lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(display,flush);
+    lv_indev_t *input=lv_indev_create();
+    lv_indev_set_type(input,LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(input,read_touch);
+    lv_indev_set_mode(input,LV_INDEV_MODE_EVENT);
     reject_sleep_timer=true;stored_sleep=15;ui_settings_module_init();build_controls();
     assert(!s_sleep_timer&&strstr(lv_label_get_text(settings_sleep_label),"Unavailable"));
     unsigned initial_commits=commits;
@@ -168,6 +209,7 @@ int main(void)
         sets=hardware_sets;lv_obj_send_event(s_sleep_wake_overlay,LV_EVENT_PRESSED,NULL);assert(!s_display_sleeping&&!s_sleep_wake_overlay&&hardware_brightness==70&&hardware_sets==sets+1);settings_wake_display_cb(NULL);assert(hardware_sets==sets+1);pump();
         settings_enter_display_sleep();lv_obj_delete(s_sleep_wake_overlay);assert(!s_display_sleeping&&!s_sleep_wake_overlay&&hardware_brightness==70);
         settings_enter_display_sleep();fail_brightness=true;lv_obj_delete(s_sleep_wake_overlay);assert(s_display_sleeping&&s_sleep_wake_overlay);fail_brightness=false;settings_wake_display_cb(NULL);pump();
+        wake_over_new_notice(input);
         hardware_hook=retire_overlay;settings_enter_display_sleep();assert(!s_display_sleeping&&!s_sleep_wake_overlay&&hardware_brightness==70);pump();
         settings_enter_display_sleep();sets=hardware_sets;assert(ui_settings_restore_display_preferences(80,15));assert(s_display_sleeping&&hardware_sets==sets&&hardware_brightness==0);settings_wake_display_cb(NULL);pump();assert(hardware_brightness==80);
         settings_enter_display_sleep();assert(ui_settings_restore_display_preferences(90,0));pump();assert(!s_display_sleeping&&!s_sleep_wake_overlay&&hardware_brightness==90);
@@ -175,5 +217,5 @@ int main(void)
     }
     estimate_safety();
     lv_timer_delete(s_sleep_timer);s_sleep_timer=NULL;lv_display_delete(display);lv_deinit();
-    puts("PASS: real Settings brightness/sleep callbacks, captured persistence, SDK/NVS faults, retry, nested dispatch, page/field replacement, owned timer, wake failure shield, external overlay deletion and restored sleep preferences at three viewports plus estimate-dialog field retirement, save retries, duplicate actions and replacement-safe completion");
+    puts("PASS: real Settings brightness/sleep callbacks, captured persistence, SDK/NVS faults, retry, nested dispatch, page/field replacement, owned timer, wake above new notices (including held touch), wake failure shield, external overlay deletion and restored sleep preferences at three viewports plus estimate-dialog field retirement, save retries, duplicate actions and replacement-safe completion");
 }

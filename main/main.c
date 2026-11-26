@@ -185,6 +185,7 @@ static void sntp_wait_task(void *arg);
 #include "ui_printer_chooser.h"
 #include "printer_profile_health.h"
 #include "printer_preview_cache.h"
+#include "printer_preview_identity.h"
 #include "printer_profile_preview_worker.h"
 #include "printer_preview_store.h"
 #include "network_status_controller.h"
@@ -243,7 +244,6 @@ typedef struct {
     char selected_wifi_ssid[33];
     char printer_state[32];
     char printer_file[160];
-    char dash_thumb_render_file[160];
     char last_dashboard_print_state[32];
     char connected_wifi_ssid[33];
 } app_runtime_buffers_t;
@@ -273,8 +273,6 @@ static app_runtime_buffers_t *s_app_buffers = NULL;
  */
 static char *printer_state = NULL;
 static char *printer_file = NULL;
-#define dash_thumb_render_file \
-    (s_app_buffers->dash_thumb_render_file)
 #define last_dashboard_print_state \
     (s_app_buffers->last_dashboard_print_state)
 #define connected_wifi_ssid \
@@ -362,7 +360,9 @@ static ui_thumbnail_t *printer_thumb_view = NULL;
 static volatile int printer_thumb_target = THUMB_TARGET_LIVE;
 
 static lv_timer_t *thumb_poll_timer = NULL;
+static uint32_t s_live_thumb_download_job;
 static bool s_popup_thumb_start_pending;
+static files_preview_revision_t s_popup_thumb_revision;
 
 /*
  * Drybox program selection is application state, not inferred from
@@ -401,18 +401,23 @@ static double printer_bed_target = -999.0;
 static lv_obj_t *dash_thumb_img = NULL;
 #define dash_thumb_canvas (*ui_dashboard_thumb_canvas_ref())
 #define dash_thumb_canvas_buf (*ui_dashboard_thumb_canvas_buf_ref())
-static volatile bool dash_thumb_render_running = false;
-static volatile bool dash_thumb_render_ready = false;
-static volatile bool dash_thumb_render_failed = false;
-static lv_timer_t *dash_thumb_render_timer = NULL;
-static int dash_thumb_render_profile_index = -1;
-static uint32_t dash_thumb_render_generation = 0;
+typedef struct {
+    uint8_t *png;
+    size_t png_size;
+    uint32_t generation, revision, print_job_revision, connection_revision;
+    int profile, port;
+    bool popup, persist;
+    char file[160];
+    char host[MOONRAKER_CONFIG_HOST_LENGTH];
+} app_preview_job_t;
+
+static bool dash_thumb_render_running; /* atomic, accessed by the UI and worker */
+static app_preview_job_t *dash_thumb_render_pending; /* UI-owned */
+static lv_timer_t *dash_thumb_render_timer;
 
 #define DASH_THUMB_CANVAS_W THUMBNAIL_PREVIEW_WIDTH
 #define DASH_THUMB_CANVAS_H THUMBNAIL_PREVIEW_HEIGHT
-/* Actual packed dimensions; buffer capacity remains the fixed maximum. */
-static int dash_thumb_packed_width = DASH_THUMB_CANVAS_W;
-static int dash_thumb_packed_height = DASH_THUMB_CANVAS_H;
+
 
 
 static int s_moonraker_code = 0;
@@ -1103,7 +1108,6 @@ static bool moonraker_get_live_objects(void)
 }
 
 static void printer_thumb_start_delayed(void);
-static void printer_build_metadata_text(const char *file, char *out, size_t out_sz);
 static void thumbnail_preview_coordinator_set_live_target(void)
 {
     printer_thumb_target = THUMB_TARGET_LIVE;
@@ -1830,6 +1834,7 @@ static void printer_thumb_cleanup_for_popup_close(void)
     thumbnail_manager_mark_pending();
 
     s_popup_thumb_start_pending = false;
+    s_popup_thumb_revision = (files_preview_revision_t){0};
     if (thumb_poll_timer) {
         lv_timer_delete(thumb_poll_timer);
         thumb_poll_timer = NULL;
@@ -2727,6 +2732,7 @@ static void close_printer_file_detail_popup(void)
 
 static bool printer_file_detail_start_bridge(const char *filename)
 {
+    bool uncertain = false;
     bool started=printer_file_controller_start_file(
         s_got_ip,
         moonraker_config_host(),
@@ -2734,9 +2740,11 @@ static bool printer_file_detail_start_bridge(const char *filename)
         moonraker_config_api_key(),
         filename,
         moonraker_status,
-        sizeof(moonraker_status));
+        sizeof(moonraker_status),
+        &uncertain);
     if(!started) {
-        ui_files_print_feedback(moonraker_status);
+        if (uncertain) ui_files_print_unconfirmed();
+        else ui_files_print_feedback(moonraker_status);
         return false;
     }
     close_printer_file_detail_popup();
@@ -2744,22 +2752,6 @@ static bool printer_file_detail_start_bridge(const char *filename)
     return true;
 }
 
-
-static void printer_build_metadata_text(
-    const char *file,
-    char *out,
-    size_t out_size)
-{
-
-    (void)thumbnail_session_build_metadata(
-        moonraker_config_host(),
-        moonraker_config_port(),
-        moonraker_config_api_key(),
-        file,
-        out,
-        out_size);
-
-}
 
 static void printer_thumb_set_label(const char *txt)
 {
@@ -2772,180 +2764,193 @@ static void printer_thumb_set_label(const char *txt)
         txt ? txt : "NO THUMBNAIL");
 }
 
-static void dashboard_show_loaded_thumbnail(void);
-
-static bool printer_publish_selected_preview_cache(void)
-{
-    const char *file =
-        thumbnail_session_selected_file();
-
-    if (!file || !file[0] ||
-        !thumbnail_manager_has_png()) {
-        return false;
-    }
-
-    bool published =
-        printer_preview_cache_publish_png(
-            moonraker_config_active_profile_index(),
-            moonraker_config_host(),
-            moonraker_config_port(),
-            file,
-            thumbnail_manager_png_data(),
-            thumbnail_manager_png_size(),
-            DASH_THUMB_CANVAS_W,
-            DASH_THUMB_CANVAS_H);
-
-    if (published) {
-        printer_preview_store_store_active(
-            file,
-            thumbnail_manager_png_data(),
-            thumbnail_manager_png_size());
-    }
-
-    return published;
-}
-
-
 static bool dashboard_preview_current(uint32_t epoch,uint32_t generation,int profile,const char *file)
 {
     return epoch==ui_dashboard_thumb_generation() && generation==moonraker_config_generation() &&
         profile==moonraker_config_active_profile_index() && (!file || (file[0] && !strcmp(file,thumbnail_session_selected_file())));
 }
 
-static void dashboard_show_loaded_thumbnail(void)
-{
-    if(!ui_dashboard_thumb_ready() || !thumbnail_manager_has_png())return;
-    uint32_t epoch=ui_dashboard_thumb_generation(),generation=moonraker_config_generation();
-    int profile=moonraker_config_active_profile_index();char file[160];
-    safe_copy(file,sizeof(file),thumbnail_session_selected_file());
-    if(ui_dashboard_thumb_canvas_matches(file))return;
-    uint16_t *candidate=heap_caps_malloc(DASH_THUMB_CANVAS_W*DASH_THUMB_CANVAS_H*sizeof(uint16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!candidate)return;
-    int w=0,h=0;
-    bool rendered=thumbnail_render_to_rgb565_aspect(thumbnail_manager_image_dsc(),candidate,DASH_THUMB_CANVAS_W,DASH_THUMB_CANVAS_H,&w,&h);
-    if(rendered && dashboard_preview_current(epoch,generation,profile,file) && ui_dashboard_thumb_ensure_canvas_buffer(DASH_THUMB_CANVAS_W*DASH_THUMB_CANVAS_H)){
-        memcpy(dash_thumb_canvas_buf,candidate,(size_t)w*h*sizeof(uint16_t));
-        dash_thumb_packed_width=w;dash_thumb_packed_height=h;
-        bool published=printer_preview_cache_publish_active(file,candidate,w,h);
-        if(dashboard_preview_current(epoch,generation,profile,file))ui_dashboard_thumb_show_canvas_from_buffer(w,h,file);
-        if(published && dashboard_preview_current(epoch,generation,profile,file) && thumbnail_manager_has_png())
-            printer_preview_store_store_active(file,thumbnail_manager_png_data(),thumbnail_manager_png_size());
-    }
-    heap_caps_free(candidate);
-}
-
-static void dashboard_apply_rendered_thumbnail(void)
-{
-    if(!ui_dashboard_thumb_ready() || !dash_thumb_canvas_buf ||
-        dash_thumb_render_generation!=moonraker_config_generation() ||
-        dash_thumb_render_profile_index!=moonraker_config_active_profile_index() ||
-        strcmp(dash_thumb_render_file,thumbnail_session_selected_file()))return;
-    ui_dashboard_thumb_apply_canvas_from_buffer(dash_thumb_packed_width,dash_thumb_packed_height,dash_thumb_render_file);
-}
-
 static void dashboard_restore_active_profile_preview(void)
 {
+    static uint32_t painted_revision, painted_epoch, painted_generation;
+    static int painted_profile = -1;
+    if (!ui_dashboard_thumb_ready()) return;
     uint32_t epoch=ui_dashboard_thumb_generation(),generation=moonraker_config_generation();
     int profile=moonraker_config_active_profile_index();const char *file=NULL;uint32_t revision=0;
+    moonraker_state_t state;
+    moonraker_state_snapshot(&state);
     const lv_image_dsc_t *image=printer_preview_cache_image(profile,&file,&revision);
     if(!dashboard_preview_current(epoch,generation,profile,NULL))return;
-    if(!image || !image->data || !file || !file[0] || image->header.cf!=LV_COLOR_FORMAT_RGB565 ||
+    bool active_print = printer_controller_is_live_state(state.printer_state);
+    if(!image || !image->data || !printer_preview_can_show(file, active_print, state.printer_file) ||
+        image->header.cf!=LV_COLOR_FORMAT_RGB565 ||
         !image->header.w || image->header.w>DASH_THUMB_CANVAS_W || !image->header.h || image->header.h>DASH_THUMB_CANVAS_H ||
         image->header.stride!=image->header.w*sizeof(uint16_t) || image->data_size<(size_t)image->header.w*image->header.h*sizeof(uint16_t)){
-        bool had_canvas=dash_thumb_canvas!=NULL;
-        ui_dashboard_thumb_delete_canvas();
-        if(dashboard_preview_current(epoch+(had_canvas?1U:0U),generation,profile,NULL))ui_dashboard_thumb_set_placeholder("Model preview\n\nNo preview loaded");
+        if (dash_thumb_canvas) {
+            ui_dashboard_thumb_delete_canvas();
+            if(dashboard_preview_current(epoch+1U,generation,profile,NULL))
+                ui_dashboard_thumb_set_placeholder("Model preview\n\nNo preview loaded");
+        }
         return;
     }
-    char copied[160]="";if(strlen(file)<sizeof(copied))safe_copy(copied,sizeof(copied),file);
+    if (painted_epoch == epoch && painted_generation == generation && painted_profile == profile &&
+        painted_revision == revision && ui_dashboard_thumb_canvas_matches(file)) return;
+
+    char copied[160];
+    safe_copy(copied,sizeof(copied),file);
     if(!ui_dashboard_thumb_ensure_canvas_buffer(DASH_THUMB_CANVAS_W*DASH_THUMB_CANVAS_H))return;
     memcpy(dash_thumb_canvas_buf,image->data,(size_t)image->header.w*image->header.h*sizeof(uint16_t));
-    dash_thumb_packed_width=image->header.w;dash_thumb_packed_height=image->header.h;
-    if(dashboard_preview_current(epoch,generation,profile,NULL))ui_dashboard_thumb_show_canvas_from_buffer(image->header.w,image->header.h,copied);
+    if(dashboard_preview_current(epoch,generation,profile,NULL)) {
+        ui_dashboard_thumb_show_canvas_from_buffer(image->header.w,image->header.h,copied);
+        if (dashboard_preview_current(epoch,generation,profile,NULL) &&
+            ui_dashboard_thumb_canvas_matches(copied)) {
+            painted_epoch=epoch;
+            painted_generation=generation;
+            painted_profile=profile;
+            painted_revision=revision;
+        }
+    }
+}
+
+static void app_preview_job_free(app_preview_job_t *job)
+{
+    if (!job) return;
+    heap_caps_free(job->png);
+    heap_caps_free(job);
+}
+
+static bool app_preview_job_current(const app_preview_job_t *job)
+{
+    return job->generation == moonraker_config_generation() &&
+        job->profile == moonraker_config_active_profile_index() &&
+        job->revision == thumbnail_manager_request_revision() &&
+        !strcmp(job->file, thumbnail_session_selected_file()) &&
+        (!job->popup || (ui_files_detail_is_open() && printer_thumb_view));
 }
 
 static void dash_thumb_render_task(void *arg)
 {
-    (void)arg;dash_thumb_render_ready=false;dash_thumb_render_failed=false;
-    bool ok=false,published=false;int width=0,height=0;
-    uint32_t generation=dash_thumb_render_generation;int profile=dash_thumb_render_profile_index;
-    char file[160];safe_copy(file,sizeof(file),dash_thumb_render_file);
-    uint16_t *candidate=heap_caps_malloc(DASH_THUMB_CANVAS_W*DASH_THUMB_CANVAS_H*sizeof(uint16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(candidate && thumbnail_manager_has_png() && bsp_display_lock(1000)){
-        uint32_t epoch=ui_dashboard_thumb_generation();
-        if(dashboard_preview_current(epoch,generation,profile,file))ok=thumbnail_render_to_rgb565_aspect(thumbnail_manager_image_dsc(),candidate,DASH_THUMB_CANVAS_W,DASH_THUMB_CANVAS_H,&width,&height);
-        ok=ok && dashboard_preview_current(epoch,generation,profile,file) && ui_dashboard_thumb_ensure_canvas_buffer(DASH_THUMB_CANVAS_W*DASH_THUMB_CANVAS_H);
-        if(ok){
-            memcpy(dash_thumb_canvas_buf,candidate,(size_t)width*height*sizeof(uint16_t));
-            dash_thumb_packed_width=width;dash_thumb_packed_height=height;
-            if(ui_dashboard_thumb_ready())ui_dashboard_thumb_apply_canvas_from_buffer(width,height,file);
-            if(dashboard_preview_current(epoch,generation,profile,file))published=printer_preview_cache_publish_active(file,candidate,width,height);
-        }
-        ok=ok && dashboard_preview_current(epoch,generation,profile,file);
-        bsp_display_unlock();
-        if(published && generation==moonraker_config_generation() && profile==moonraker_config_active_profile_index() &&
-            !strcmp(file,thumbnail_session_selected_file()) && thumbnail_manager_has_png())printer_preview_store_store_active(file,thumbnail_manager_png_data(),thumbnail_manager_png_size());
+    app_preview_job_t *job = arg;
+    uint16_t *pixels = heap_caps_malloc(DASH_THUMB_CANVAS_W * DASH_THUMB_CANVAS_H * sizeof(*pixels),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool rendered = false, installed = false;
+    bool legacy = pixels != NULL;
+    int width = 0, height = 0;
+#if LV_USE_LODEPNG
+    if (pixels && thumbnail_render_is_png(job->png, job->png_size)) {
+        legacy = false;
+        rendered = thumbnail_render_png_rgb565_aspect(job->png, job->png_size, pixels,
+            DASH_THUMB_CANVAS_W, DASH_THUMB_CANVAS_H, &width, &height);
     }
-    heap_caps_free(candidate);
-    dash_thumb_render_ready=ok;dash_thumb_render_failed=!ok;dash_thumb_render_running=false;vTaskDelete(NULL);
+#endif
+    if (bsp_display_lock(1000)) {
+        if (legacy && app_preview_job_current(job)) {
+            lv_image_dsc_t raw = {
+                .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RAW},
+                .data = job->png, .data_size = job->png_size,
+            };
+            rendered = thumbnail_render_to_rgb565_aspect(&raw, pixels,
+                DASH_THUMB_CANVAS_W, DASH_THUMB_CANVAS_H, &width, &height);
+        }
+        if (app_preview_job_current(job)) {
+            if (job->popup) {
+                if (rendered) {
+                    const lv_image_dsc_t image = {
+                        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+                            .w = width, .h = height, .stride = width * sizeof(*pixels)},
+                        .data = (const uint8_t *)pixels, .data_size = (size_t)width * height * sizeof(*pixels),
+                    };
+                    ui_thumbnail_show_file_image(printer_thumb_view, &image, 0, job->file);
+                } else {
+                    printer_thumb_set_label("PREVIEW UNAVAILABLE");
+                }
+            }
+            if (!job->popup && !rendered) thumbnail_manager_mark_failed();
+            if (rendered && app_preview_job_current(job)) {
+                moonraker_state_t state;
+                moonraker_state_snapshot(&state);
+                bool printing = printer_controller_is_live_state(state.printer_state);
+                if ((job->popup && !printing) ||
+                    (!job->popup && printing && state.print_job_revision == job->print_job_revision &&
+                     printer_preview_same_file(job->file, state.printer_file))) {
+                    installed = printer_preview_cache_take_pixels(job->profile, job->host, job->port,
+                        job->file, &pixels, width, height);
+                    if (installed && app_preview_job_current(job)) {
+                        if (ui_dashboard_thumb_ready()) dashboard_restore_active_profile_preview();
+                        if (app_preview_job_current(job))
+                            ui_printer_preview_show(state.printer_state, state.printer_file, job->file);
+                    }
+                }
+            }
+        }
+        bsp_display_unlock();
+    }
+
+    /* This request owns the bytes and endpoint even if the operator switches
+     * printers as soon as the display lock is released. */
+    if (installed && job->persist)
+        printer_preview_store_store_png(job->profile, job->host, job->port, job->file, job->png, job->png_size, job->connection_revision);
+    heap_caps_free(pixels);
+    app_preview_job_free(job);
+    __atomic_store_n(&dash_thumb_render_running, false, __ATOMIC_RELEASE);
+    vTaskDelete(NULL);
 }
 
 static void dash_thumb_render_ui_poll_cb(lv_timer_t *t)
 {
-    if(!t || t!=dash_thumb_render_timer)return;
-    if (dash_thumb_render_running) return;
+    if (!t || t != dash_thumb_render_timer ||
+        __atomic_load_n(&dash_thumb_render_running, __ATOMIC_ACQUIRE)) return;
 
-    lv_timer_delete(t);
+    app_preview_job_t *job = dash_thumb_render_pending;
+    dash_thumb_render_pending = NULL;
     dash_thumb_render_timer = NULL;
+    lv_timer_delete(t);
+    if (!job) return;
+    if (!app_preview_job_current(job)) {
+        app_preview_job_free(job);
+        return;
+    }
 
-    if (dash_thumb_render_ready &&
-        !dash_thumb_render_failed &&
-        dash_thumb_render_generation == moonraker_config_generation() &&
-        dash_thumb_render_profile_index ==
-            moonraker_config_active_profile_index()) {
-        dashboard_apply_rendered_thumbnail();
+    __atomic_store_n(&dash_thumb_render_running, true, __ATOMIC_RELEASE);
+    if (xTaskCreatePinnedToCore(dash_thumb_render_task, "dash_thumb_render",
+            8192, job, 4, NULL, 0) != pdPASS) {
+        __atomic_store_n(&dash_thumb_render_running, false, __ATOMIC_RELEASE);
+        if (app_preview_job_current(job)) {
+            if (job->popup) printer_thumb_set_label("PREVIEW UNAVAILABLE");
+            else thumbnail_manager_mark_failed();
+        }
+        app_preview_job_free(job);
     }
 }
 
-static void dash_thumb_start_render_task(void)
+/* Called by the LVGL download poll. Keep only the latest waiting render. */
+static bool dash_thumb_start_render_task(bool popup)
 {
-    if (dash_thumb_render_running) return;
-    if (!thumbnail_manager_has_png()) return;
-
-    if (!dash_thumb_render_timer) {
+    if (!thumbnail_manager_has_png()) return false;
+    app_preview_job_t *job = heap_caps_calloc(1, sizeof(*job), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!job) return false;
+    if (!dash_thumb_render_timer)
         dash_thumb_render_timer = lv_timer_create(dash_thumb_render_ui_poll_cb, 100, NULL);
-        if (!dash_thumb_render_timer) return;
+    if (!dash_thumb_render_timer) {
+        app_preview_job_free(job);
+        return false;
     }
-
-    safe_copy(dash_thumb_render_file, sizeof(dash_thumb_render_file), thumbnail_session_selected_file());
-    dash_thumb_render_profile_index =
-        moonraker_config_active_profile_index();
-    dash_thumb_render_generation =
-        moonraker_config_generation();
-
-    dash_thumb_render_running = true;
-    dash_thumb_render_ready = false;
-    dash_thumb_render_failed = false;
-
-    BaseType_t rc = xTaskCreatePinnedToCore(
-        dash_thumb_render_task,
-        "dash_thumb_render",
-        8192,
-        NULL,
-        4,
-        NULL,
-        0
-    );
-
-    if (rc != pdPASS) {
-        ESP_LOGW(TAG, "DASH_WORKER task create failed");
-        dash_thumb_render_running = false;
-        dash_thumb_render_failed = true;
-        lv_timer_delete(dash_thumb_render_timer);
-        dash_thumb_render_timer = NULL;
-    }
+    job->popup = popup;
+    job->persist = sd_card_ok;
+    if (!popup) job->print_job_revision = s_live_thumb_download_job;
+    job->generation = moonraker_config_generation();
+    job->revision = thumbnail_manager_request_revision();
+    job->profile = moonraker_config_active_profile_index();
+    job->connection_revision = moonraker_config_connection_revision(job->profile);
+    job->port = moonraker_config_port();
+    safe_copy(job->host, sizeof(job->host), moonraker_config_host());
+    safe_copy(job->file, sizeof(job->file), thumbnail_session_selected_file());
+    job->png = thumbnail_manager_release_png(&job->png_size);
+    app_preview_job_free(dash_thumb_render_pending);
+    dash_thumb_render_pending = job;
+    dash_thumb_render_ui_poll_cb(dash_thumb_render_timer);
+    return true;
 }
-
 
 static void printer_thumb_ui_poll_cb(lv_timer_t *t)
 {
@@ -2993,6 +2998,16 @@ static void printer_thumb_ui_poll_cb(lv_timer_t *t)
         return;
 
     case THUMBNAIL_MANAGER_RESULT_READY:
+        if (is_live_thumb) {
+            moonraker_state_t state;
+            moonraker_state_snapshot(&state);
+            if (!printer_controller_is_live_state(state.printer_state) ||
+                state.print_job_revision != s_live_thumb_download_job ||
+                !printer_preview_same_file(state.printer_file, thumbnail_session_selected_file())) {
+                thumbnail_manager_mark_failed();
+                return;
+            }
+        }
         if (!thumbnail_manager_publish_download(thumbnail_session_selected_file())) return;
         break;
 
@@ -3001,50 +3016,11 @@ static void printer_thumb_ui_poll_cb(lv_timer_t *t)
         return;
     }
 
-    if (is_live_thumb) {
-        dash_thumb_start_render_task();
-        return;
-    }
-
-    /* Popup/selected-file preview path only. */
-    if (!ui_files_detail_is_open() || !printer_thumb_box) {
-        return;
-    }
-
-    ui_thumbnail_show_file_image(
-        printer_thumb_view,
-        thumbnail_manager_image_dsc(),
-        0, thumbnail_session_selected_file());
-
-    moonraker_state_t state;
-    moonraker_state_snapshot(&state);
-
-    if (!printer_controller_is_live_state(state.printer_state)) {
-        /*
-         * Publish the selected file to the profile-owned preview cache even
-         * while Dashboard is not instantiated. Files owns the selection
-         * workflow; Dashboard and Printer are independent cache consumers.
-         */
-        bool published = false;
-
-        if (ui_dashboard_thumb_ready()) {
-            ui_dashboard_thumb_canvas_file()[0] = 0;
-            dashboard_show_loaded_thumbnail();
-            published =
-                printer_preview_cache_matches(
-                    moonraker_config_active_profile_index(),
-                    thumbnail_session_selected_file());
-        } else {
-            published =
-                printer_publish_selected_preview_cache();
-        }
-
-        if (published) {
-            ui_printer_preview_show(
-                state.printer_state,
-                state.printer_file,
-                thumbnail_session_selected_file());
-        }
+    if ((!is_live_thumb && (!ui_files_detail_is_open() || !printer_thumb_view)) ||
+        !dash_thumb_start_render_task(!is_live_thumb)) {
+        thumbnail_manager_clear_png();
+        if (!is_live_thumb) printer_thumb_set_label("PREVIEW UNAVAILABLE");
+        else thumbnail_manager_mark_failed();
     }
 }
 
@@ -3052,7 +3028,7 @@ static void printer_thumb_ui_poll_cb(lv_timer_t *t)
 static void printer_thumb_start_delayed(void)
 {
     const bool popup = printer_thumb_target == THUMB_TARGET_POPUP;
-    if (!thumbnail_session_selected_thumbnail_path()[0]) {
+    if (popup && !thumbnail_session_selected_thumbnail_path()[0]) {
         s_popup_thumb_start_pending = false;
         thumbnail_manager_mark_failed();
         printer_thumb_set_label("NO THUMBNAIL");
@@ -3089,14 +3065,20 @@ static void printer_thumb_start_delayed(void)
     printer_thumb_set_label("LOADING...");
     thumbnail_manager_mark_pending();
     s_popup_thumb_start_pending = false;
+    if (!popup) {
+        moonraker_state_t state;
+        moonraker_state_snapshot(&state);
+        s_live_thumb_download_job = state.print_job_revision;
+    }
     bool started =
         thumbnail_manager_start_download_task(
             moonraker_config_host(),
             moonraker_config_port(),
             thumbnail_session_selected_file(),
-            thumbnail_session_selected_thumbnail_path(),
-            thumbnail_manager_force_refresh(),
-            sd_card_ok);
+            popup ? thumbnail_session_selected_thumbnail_path() : NULL,
+            !popup && thumbnail_manager_force_refresh(),
+            sd_card_ok,
+            popup ? s_popup_thumb_revision : (files_preview_revision_t){0});
 
     if (!started) {
         thumbnail_manager_mark_failed();
@@ -3111,7 +3093,8 @@ static void file_detail_ready_cb(
     const char *file,
     bool metadata_ok,
     const char *metadata_text,
-    const char *thumbnail_path)
+    const char *thumbnail_path,
+    files_preview_revision_t revision)
 {
     if (!ui_files_detail_is_open() ||
         !file ||
@@ -3128,6 +3111,7 @@ static void file_detail_ready_cb(
         thumbnail_session_selected_thumbnail_path_size(),
         thumbnail_path);
 
+    s_popup_thumb_revision = metadata_ok ? revision : (files_preview_revision_t){0};
     ui_files_update_detail_metadata(metadata_text, true);
 
     if (thumbnail_path && thumbnail_path[0]) {
@@ -3659,9 +3643,7 @@ static void hmi_runtime_task(void *arg)
                     generation, esp_timer_get_time());
         }
         if (bsp_display_lock(50)) {
-            if (wifi_label) {
-                lv_label_set_text(wifi_label, wifi_status);
-            }
+            network_status_controller_update_topbar(wifi_label, wifi_status);
 
             if (s_wifi_signal_dirty) {
                 ui_shell_set_wifi_signal(
@@ -3674,6 +3656,8 @@ static void hmi_runtime_task(void *arg)
             moonraker_state_snapshot(&layer_state);
             print_estimate_result_t estimate = active_print_estimate(&layer_state);
             printer_layer_metadata_t layer_metadata = active_print_layer_metadata(&layer_state);
+            if (layer_state.live_data_ok && printer_controller_is_live_state(layer_state.printer_state))
+                dashboard_restore_active_profile_preview();
             dashboard_runtime_controller_tick(
         &(dashboard_runtime_context_t) {
             .layer_metadata = layer_metadata,
@@ -3693,6 +3677,7 @@ static void hmi_runtime_task(void *arg)
             /* The active thumbnail downloader pauses the WebSocket for
              * exclusive network access. Keep that work behind the chooser
              * so startup status can settle before downloading a preview. */
+            .file_details_open = ui_files_detail_is_open(),
             .preview_network_ready =
                 s_got_ip && s_moonraker_ok && !exclusive_network &&
                 !ui_printer_chooser_is_open() && !ui_files_detail_is_open(),
@@ -3701,8 +3686,6 @@ static void hmi_runtime_task(void *arg)
                 thumbnail_preview_coordinator_set_live_target,
             .free_thumbnail =
                 thumbnail_session_free_thumbnail,
-            .build_metadata =
-                printer_build_metadata_text,
             .start_delayed =
                 printer_thumb_start_delayed,
         });

@@ -101,7 +101,14 @@ static void check_printer_hotends(ui_printer_info_cards_t *cards)
  assert(!strcmp(lv_label_get_text(cards->hotend_readings[1]),"T1 220.0/225.0°"));
  assert(lv_obj_has_flag(cards->nozzle,LV_OBJ_FLAG_HIDDEN));
  assert(lv_obj_has_flag(cards->hotend_readings[2],LV_OBJ_FLAG_HIDDEN));
- int two_height=lv_obj_get_style_text_font(cards->hotend_readings[0],0)->line_height;
+ const lv_font_t *two_font=lv_obj_get_style_text_font(cards->hotend_readings[1],0);
+ int two_height=two_font->line_height;
+ if(cards->studio) {
+  assert(lv_obj_get_style_text_font(cards->bed_setpoint,0)==two_font);
+  assert(lv_obj_get_style_text_font(cards->nozzle_setpoint,0)==two_font);
+  assert(lv_color_eq(lv_obj_get_style_text_color(cards->bed_setpoint,0),
+                    lv_obj_get_style_text_color(cards->hotend_readings[1],0)));
+ }
  ui_printer_info_cards_set_hotends(cards,tools,3,true);
  assert(lv_obj_has_flag(cards->hotend_readings[3],LV_OBJ_FLAG_HIDDEN));
  ui_printer_info_cards_set_hotends(cards,tools,4,true);
@@ -225,6 +232,14 @@ static void run(void){
  ui_printer_preview_show("printing","job.gcode","");
  assert(s_preview_image && lv_obj_has_flag(s_preview_label,LV_OBJ_FLAG_HIDDEN));
  unsigned previews=preview_opens;lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+1);
+ ui_printer_preview_show("printing","different/job.gcode","");
+ assert(lv_obj_has_flag(s_preview_image,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(s_preview_label,LV_OBJ_FLAG_HIDDEN));
+ lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+1);
+ ui_printer_preview_show("paused","./job.gcode","");
+ assert(!lv_obj_has_flag(s_preview_image,LV_OBJ_FLAG_HIDDEN));
+ lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+2);
+ ui_printer_preview_show("ready","","idle-selection.gcode");
+ lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+3);
  ui_printer_preview_destroy_refs();
  moonraker_capabilities_t caps={.discovered=true,.has_heated_bed=true,.has_part_fan=false};ui_printer_info_cards_refresh_live(r,&cards,.64,205,210,60,60,0,3600,NULL,true,&caps);assert(!lv_obj_has_state(l.status_panel,LV_STATE_DISABLED));assert(!strcmp(lv_label_get_text(cards.part_fan),"N/A"));
  studio_tuning_open(NULL);assert(s_studio_tuning_popup);studio_tuning_close(NULL);assert(!s_speed_factor_slider && !s_flow_factor_slider);studio_tuning_open(NULL);assert(s_studio_tuning_popup);children_inside(s_studio_tuning_popup);lv_obj_send_event(s_speed_factor_slider,LV_EVENT_PRESSED,NULL);lv_slider_set_value(s_speed_factor_slider,120,LV_ANIM_OFF);lv_obj_send_event(s_speed_factor_slider,LV_EVENT_RELEASED,NULL);assert(!strcmp(command,"M220 S120"));state.speed_factor=120;refresh_factor_slider(s_speed_factor_slider,s_speed_factor_value,120,&s_pending_speed_factor);lv_obj_delete(r);assert(!s_studio_position && !s_studio_tuning_popup && !s_speed_factor_slider);

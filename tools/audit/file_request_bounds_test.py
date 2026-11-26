@@ -63,23 +63,30 @@ int main(void){
  assert(moonraker_fetch_file_metadata(host,65535,"key",encoded,body,sizeof(body),&code,&error));
  assert(strlen(url)>512&&strstr(url,encoded)&&code==200&&error==0&&!strcmp(body,"{}"));
  char name[160];memset(name,1,159);name[159]=0;
- assert(moonraker_start_print_file(host,65535,"key",name,&code,&error));
+ assert(moonraker_start_print_file(host,65535,"key",name,&code,&error,NULL));
  cJSON *j=cJSON_Parse(wire);assert(j);const cJSON *file=cJSON_GetObjectItemCaseSensitive(j,"filename");assert(cJSON_IsString(file)&&strlen(file->valuestring)==159&&!memcmp(file->valuestring,name,159));cJSON_Delete(j);
  unsigned before=created;char oversized[161];memset(oversized,'x',160);oversized[160]=0;
- assert(!moonraker_start_print_file(host,7125,"key",oversized,&code,&error)&&created==before);
- assert(!moonraker_start_print_file(host,65536,"key","test",&code,&error)&&created==before);
+ assert(!moonraker_start_print_file(host,7125,"key",oversized,&code,&error,NULL)&&created==before);
+ assert(!moonraker_start_print_file(host,65536,"key","test",&code,&error,NULL)&&created==before);
  char long_encoded[1001];memset(long_encoded,'x',1000);long_encoded[1000]=0;
  assert(!moonraker_fetch_file_metadata(host,7125,"key",long_encoded,body,sizeof(body),&code,&error)&&created==before&&error==ESP_ERR_INVALID_SIZE);
- shared=false;before=performed;assert(!moonraker_start_print_file(host,7125,"key","test",&code,&error)&&performed==before);
+ shared=false;before=performed;assert(!moonraker_start_print_file(host,7125,"key","test",&code,&error,NULL)&&performed==before);
  assert(!moonraker_fetch_file_metadata(host,7125,"key",encoded,body,sizeof(body),&code,&error)&&performed==before);
- shared=true;status=401;assert(!moonraker_start_print_file(host,7125,"key","test",&code,&error));
+ bool uncertain=true;
+ assert(!moonraker_start_print_file(host,7125,"key","test",&code,&error,&uncertain)&&!uncertain);
+ shared=true;status=401;assert(!moonraker_start_print_file(host,7125,"key","test",&code,&error,&uncertain)&&!uncertain);
+ status=502;assert(!moonraker_start_print_file(host,7125,"key","test",&code,&error,&uncertain)&&uncertain);
+ status=0;perform_error=-9;
+ assert(!moonraker_start_print_file(host,7125,"key","test",&code,&error,&uncertain)&&uncertain);
+ status=200;perform_error=0;
+ assert(moonraker_start_print_file(host,7125,"key","test",&code,&error,&uncertain)&&!uncertain);
  status=200;perform_error=-9;assert(!moonraker_fetch_file_metadata(host,7125,"key",encoded,body,sizeof(body),&code,&error));
  perform_error=0;
 
  /* Fail every construction stage before dispatch; outputs must not retain a previous success. */
  for(fail_setup=1;fail_setup<=3;fail_setup++){
   unsigned sent=performed,owned=begun,freed=cleaned;code=200;error=ESP_OK;
-  assert(!moonraker_start_print_file(host,7125,"key","folder/part.gcode",&code,&error));
+  assert(!moonraker_start_print_file(host,7125,"key","folder/part.gcode",&code,&error,NULL));
   assert(code==0&&error==-77&&performed==sent&&begun==owned&&cleaned==freed+1);
  }
  for(unsigned exclusive=0;exclusive<2;exclusive++){
@@ -93,10 +100,10 @@ int main(void){
  assert(!moonraker_fetch_file_metadata(host,7125,"key",encoded,body,sizeof(body),&code,&error));
  assert(!body[0]&&code==0&&error==-77);
  /* Without a key, print start has only Content-Type and body setters. */
- fail_setup=2;assert(!moonraker_start_print_file(host,7125,NULL,"part.gcode",&code,&error));
+ fail_setup=2;assert(!moonraker_start_print_file(host,7125,NULL,"part.gcode",&code,&error,NULL));
  assert(code==0&&error==-77);
  fail_setup=0;
- assert(moonraker_start_print_file(host,7125,"key","folder/part.gcode",&code,&error)&&code==200);
+ assert(moonraker_start_print_file(host,7125,"key","folder/part.gcode",&code,&error,NULL)&&code==200);
  assert(moonraker_fetch_file_metadata(host,7125,"key",encoded,body,sizeof(body),&code,&error));
  char large[300];memset(large,' ',sizeof(large));memcpy(large,"{}",2);reply=large;reply_length=sizeof(large);
  assert(!moonraker_fetch_file_metadata(host,7125,"key",encoded,body,sizeof(body),&code,&error)&&error==ESP_ERR_INVALID_SIZE);

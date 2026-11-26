@@ -32,7 +32,7 @@ static lv_obj_t *s_command_input = NULL;
 static lv_timer_t *s_refresh_timer = NULL;
 static ui_console_command_cb_t s_command_callback = NULL;
 static uint32_t s_rendered_sequence = 0;
-static size_t s_rendered_count = 0;
+static size_t s_rendered_count = 0, s_visible_count = 0;
 enum {
     CONSOLE_REFRESH_MS = 250,
     CONSOLE_LOAD_MS = 50,
@@ -291,6 +291,7 @@ static void load_initial_rows(void)
     if (s_load.scanned == s_load.count) {
         s_rendered_count = s_load.count;
         s_rendered_sequence = s_load.newest;
+        s_visible_count = s_load.visible;
         finish_initial_load();
         show_history_count(s_load.visible, s_load.count);
     }
@@ -300,10 +301,11 @@ static void load_initial_rows(void)
 static void rebuild_output(void)
 {
     if (!s_output) return;
-    console_scroll_t scroll = capture_scroll(s_load.pending ? s_load.visible : s_rendered_count);
+    console_scroll_t scroll = capture_scroll(s_load.pending ? s_load.visible : s_visible_count);
     if (s_load.pending) finish_initial_load();
     uint32_t newest;
     size_t count = console_controller_window(&newest), visible = 0;
+    if (count > CONSOLE_LOG_CAPACITY) count = CONSOLE_LOG_CAPACITY;
     s_rendered_count = count;
     s_rendered_sequence = newest;
     for (size_t i = 0; i < count && visible < CONSOLE_LOG_CAPACITY; ++i) {
@@ -313,14 +315,63 @@ static void rebuild_output(void)
         lv_obj_t *label = s_rows->rows[visible];
         if (!label || s_row_sequence[visible] != entry.sequence)
             s_rows->rows[visible] = label = write_row(label, &entry);
+        if (lv_obj_get_index(label) != (int32_t)visible) lv_obj_move_to_index(label, (int32_t)visible);
         lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
         s_row_sequence[visible++] = entry.sequence;
     }
     for (size_t i = visible; i < CONSOLE_LOG_CAPACITY; ++i)
         if (s_rows->rows[i]) lv_obj_add_flag(s_rows->rows[i], LV_OBJ_FLAG_HIDDEN);
+    s_visible_count = visible;
     show_history_count(visible, count);
     restore_scroll(scroll, visible);
 }
+
+/* Small live bursts extend the existing view by sequence. Explicit filter
+ * changes and a cleared or replaced history still rebuild the view. */
+static bool append_live_output(size_t count, uint32_t newest)
+{
+    if (!s_rendered_sequence || !newest || !count || count > CONSOLE_LOG_CAPACITY)
+        return false;
+    uint32_t added = console_sequence_distance(newest, s_rendered_sequence);
+    if (!added || added >= count || added > CONSOLE_LOAD_ROWS) return false;
+
+    console_scroll_t scroll = capture_scroll(s_visible_count);
+    size_t expired = 0;
+    while (expired < s_visible_count &&
+           console_sequence_distance(newest, s_row_sequence[expired]) >= count)
+        expired++;
+    if (expired) {
+        for (size_t i = 0; i < expired; i++) lv_obj_delete(s_rows->rows[i]);
+        size_t remaining = CONSOLE_LOG_CAPACITY - expired;
+        memmove(s_rows->rows, s_rows->rows + expired, remaining * sizeof(s_rows->rows[0]));
+        memmove(s_row_sequence, s_row_sequence + expired, remaining * sizeof(s_row_sequence[0]));
+        memset(s_rows->rows + remaining, 0, expired * sizeof(s_rows->rows[0]));
+        memset(s_row_sequence + remaining, 0, expired * sizeof(s_row_sequence[0]));
+        s_visible_count -= expired;
+    }
+
+    size_t before = s_visible_count;
+    for (size_t i = added; i > 0 && s_visible_count < CONSOLE_LOG_CAPACITY; i--) {
+        console_entry_t entry;
+        if (!console_controller_get_sequence(console_sequence_at(newest, i - 1), &entry) ||
+            !console_filter_matches(&entry, s_filter, s_query, s_hide_temperatures)) continue;
+        size_t slot = s_visible_count++;
+        lv_obj_t *label = write_row(s_rows->rows[slot], &entry);
+        s_rows->rows[slot] = label;
+        s_row_sequence[slot] = entry.sequence;
+        /* Past filters can leave hidden labels in the pool ahead of freshly
+         * allocated rows. Insert at the chronological position when reusing. */
+        if (lv_obj_get_index(label) != (int32_t)slot)
+            lv_obj_move_to_index(label, (int32_t)slot);
+        lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
+    }
+    s_rendered_count = count;
+    s_rendered_sequence = newest;
+    show_history_count(s_visible_count, count);
+    if (expired || before != s_visible_count) restore_scroll(scroll, s_visible_count);
+    return true;
+}
+
 
 static void update_connection(void)
 {
@@ -353,7 +404,12 @@ static void update_connection(void)
 
 static void refresh_timer_cb(lv_timer_t *timer)
 {
-    if (!s_root || (timer && timer != s_refresh_timer)) {
+    if (!s_root || !s_output || (timer && timer != s_refresh_timer)) {
+        return;
+    }
+
+    if (lv_obj_is_scrolling(s_output)) {
+        update_connection();
         return;
     }
 
@@ -368,7 +424,7 @@ static void refresh_timer_cb(lv_timer_t *timer)
 
     if (count != s_rendered_count ||
         sequence != s_rendered_sequence) {
-        rebuild_output();
+        if (!append_live_output(count, sequence)) rebuild_output();
     }
 
     update_connection();
@@ -407,7 +463,10 @@ static void follow_cb(lv_event_t *event)
         if (s_follow) restore_scroll((console_scroll_t){0}, s_load.visible);
         return;
     }
-    rebuild_output();
+    if (s_follow) {
+        refresh_timer_cb(NULL);
+        if (s_output) restore_scroll((console_scroll_t){0}, s_visible_count);
+    }
 }
 
 
@@ -838,7 +897,7 @@ void ui_console_hide(void)
     memset(s_row_sequence, 0, sizeof(s_row_sequence));
     s_command_callback = NULL;
     s_rendered_sequence = 0;
-    s_rendered_count = 0;
+    s_rendered_count = s_visible_count = 0;
     memset(&s_load, 0, sizeof(s_load));
     close_command_popup();
     close_search_popup();

@@ -153,7 +153,7 @@ void ui_telemetry_charts_create(lv_obj_t *parent)
 
 void ui_telemetry_charts_configure(ui_telemetry_view_t view,unsigned points,const char *hotend,bool include_targets)
 {
-    if(view>UI_TELEMETRY_ENVIRONMENT)view=UI_TELEMETRY_HEAT;
+    if((unsigned)view>UI_TELEMETRY_ENVIRONMENT)view=UI_TELEMETRY_HEAT;
     s_visible_chart_count=view==UI_TELEMETRY_HEAT?3:4;
     s_points=points==60 || points==150?points:300;
     s_chart_include_targets=include_targets;
@@ -213,12 +213,14 @@ void ui_telemetry_charts_refresh(int64_t end_us,bool held)
      * history allocation or chart objects are needed while scrolling. */
     size_t history_count=telemetry_history_count();
     if(epoch!=s_chart_epoch || !s_chart_host)return;
-    for(size_t i=0;i<history_count;i++) {
-        telemetry_sample_t sample;bool got=telemetry_history_get(i,&sample);
+    for(size_t i=history_count;i>0;i--) {
+        telemetry_sample_t sample;bool got=telemetry_history_get(i-1,&sample);
         if(epoch!=s_chart_epoch || !s_chart_host)return;
         if(!got)continue;
         int64_t age=end_tick-sample.time_us/TELEMETRY_HISTORY_SAMPLE_INTERVAL_US;
-        if(age<0 || age>=(int64_t)s_points)continue;
+        if(age<0)continue;
+        /* History is chronological and resets on a backwards clock. */
+        if(age>=(int64_t)s_points)break;
         unsigned index=s_points-1-(unsigned)age;
         for(unsigned n=0;n<s_visible_chart_count;n++) {
             double value=channel_value(&sample,s_charts[n].channel,false);

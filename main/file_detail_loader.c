@@ -60,6 +60,7 @@ static void detail_task(void *argument)
     char metadata[1024] = "Metadata unavailable.";
     char thumbnail[192] = "";
     bool ok = false;
+    files_preview_revision_t revision = {0};
 
     if (job) {
         body = heap_caps_calloc(
@@ -91,7 +92,7 @@ static void detail_task(void *argument)
                     body, DETAIL_METADATA_BODY_SIZE, &http_code, &error)) {
                 ok = printer_files_build_metadata_text(
                     job->file, body, thumbnail, sizeof(thumbnail),
-                    metadata, sizeof(metadata));
+                    metadata, sizeof(metadata), &revision);
                 if (ok) break;
             } else {
                 snprintf(metadata, sizeof(metadata),
@@ -109,7 +110,7 @@ static void detail_task(void *argument)
     if (job && job->ready_cb && (generation_current(job->generation) && job->profile_generation==moonraker_config_generation()) &&
         bsp_display_lock(1500)) {
         if ((generation_current(job->generation) && job->profile_generation==moonraker_config_generation())) {
-            job->ready_cb(job->file, ok, metadata, thumbnail);
+            job->ready_cb(job->file, ok, metadata, thumbnail, revision);
         }
         bsp_display_unlock();
     }

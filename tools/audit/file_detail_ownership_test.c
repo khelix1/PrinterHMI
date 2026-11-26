@@ -17,8 +17,8 @@ bool moonraker_fetch_file_metadata(const char*h,int p,const char*k,const char*f,
  assert(strlen(f)==456);for(int i=0;i<150;i++)assert(!memcmp(f+3*i,"%20",3));assert(!strcmp(f+450,".gcode"));
  fetches++;if(change_profile)profile++;if(cancel_fetch)file_detail_loader_cancel();snprintf(b,size,"{}");*c=200;*e=ESP_OK;return true;
 }
-bool printer_files_build_metadata_text(const char*f,const char*b,char*t,size_t ts,char*m,size_t ms){(void)f;(void)b;snprintf(t,ts,"thumb.png");snprintf(m,ms,"ok");return true;}
-static void ready(const char*f,bool ok,const char*m,const char*t){(void)f;assert(ok&&!strcmp(m,"ok")&&!strcmp(t,"thumb.png"));callbacks++;}
+bool printer_files_build_metadata_text(const char*f,const char*b,char*t,size_t ts,char*m,size_t ms,files_preview_revision_t *revision){*revision=(files_preview_revision_t){4400,567.25};(void)f;(void)b;snprintf(t,ts,"thumb.png");snprintf(m,ms,"ok");return true;}
+static void ready(const char*f,bool ok,const char*m,const char*t,files_preview_revision_t revision){assert(revision.size==4400&&revision.modified==567.25);(void)f;assert(ok&&!strcmp(m,"ok")&&!strcmp(t,"thumb.png"));callbacks++;}
 static void work(void){void(*fn)(void*)=pending;pending=NULL;fn(argument);}
 int main(void){char file[160];memset(file,' ',150);strcpy(file+150,".gcode");memset(expected_key,'k',159);expected_key[159]=0;
  char exact[7], too_short[6], untouched='z';

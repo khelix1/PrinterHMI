@@ -39,7 +39,7 @@ typedef struct {
     bed_mesh_snapshot_t mesh;
     ui_bed_mesh_view_transform_t view;
     float zscale;
-    bool surface_grid_visible;
+    bool surface_grid_visible, calibration_blocked;
     ui_bed_mesh_command_cb_t command;
 } ui_t;
 static ui_t s;
@@ -50,6 +50,7 @@ static struct {
     uint32_t owner, revision, started;
 } calibration;
 #define MESH_CALIBRATION_WAIT_MS 120000u
+static const char calibration_ready[] = "Make sure the bed is clear and the printer is ready.";
 
 void printerhmi_bed_mesh_multitouch_update(
     uint8_t count,
@@ -159,9 +160,25 @@ static void stats(void)
         ui_value_set_text(s.metrics,height);
     }
 }
+static void refresh_calibration_availability(void)
+{
+    if (!s.calibrate_confirm || !s.calibrate_start) return;
+    const char *reason = mesh_action_reason();
+    if (!reason[0] && ui_bed_mesh_profiles_is_open()) reason = "Close Bed Mesh Profiles first.";
+    if (reason[0]) {
+        lv_obj_add_state(s.calibrate_start, LV_STATE_DISABLED);
+        ui_value_set_text(s.calibrate_feedback, reason);
+        s.calibration_blocked = true;
+    } else {
+        lv_obj_remove_state(s.calibrate_start, LV_STATE_DISABLED);
+        if (s.calibration_blocked) ui_value_set_text(s.calibrate_feedback, calibration_ready);
+        s.calibration_blocked = false;
+    }
+}
+
 static void mesh_connection_refresh(lv_timer_t *timer){
     if(!s.popup || (timer && timer != s.connection_timer))return;
-    if(s.owner_generation==moonraker_config_generation())ui_bed_mesh_refresh();
+    ui_bed_mesh_refresh();
     stats();
     const bool blocked = mesh_action_reason()[0] != '\0' || ui_bed_mesh_profiles_is_open();
     if(s.calibrate_button){if(blocked)lv_obj_add_state(s.calibrate_button,LV_STATE_DISABLED);else lv_obj_remove_state(s.calibrate_button,LV_STATE_DISABLED);}
@@ -172,6 +189,7 @@ static void mesh_connection_refresh(lv_timer_t *timer){
             lv_obj_add_state(s.profiles_button,LV_STATE_DISABLED);
         else lv_obj_remove_state(s.profiles_button,LV_STATE_DISABLED);
     }
+    refresh_calibration_availability();
     ui_bed_mesh_profiles_refresh_availability();
 }
 static uint32_t mesh_content_hash(void){
@@ -181,9 +199,7 @@ static uint32_t mesh_content_hash(void){
 }
 void ui_bed_mesh_refresh(void)
 {
-    if (!s.popup) {
-        return;
-    }
+    if (!s.popup || s.owner_generation != moonraker_config_generation()) return;
 
     bed_mesh_snapshot_t previous=s.mesh;uint32_t previous_hash=mesh_content_hash();
     if (!s.values) {
@@ -281,14 +297,16 @@ static void calibration_ref_deleted(lv_event_t *event)
     if (target == s.calibrate_start) s.calibrate_start = NULL;
     if (target == s.calibrate_feedback) s.calibrate_feedback = NULL;
     if (target == s.calibrate_confirm) {
+        ++viewer_epoch;
         s.calibrate_confirm = s.calibrate_start = s.calibrate_feedback = NULL;
+        s.calibration_blocked = false;
     }
 }
 
 static void close_calibrate_confirm_cb(lv_event_t *e)
 {
-    (void)e;
     if (s.calibrate_confirm) lv_obj_delete(s.calibrate_confirm);
+    if (e) mesh_connection_refresh(NULL);
 }
 
 static void confirm_calibrate_cb(lv_event_t *e)
@@ -304,7 +322,7 @@ static void confirm_calibrate_cb(lv_event_t *e)
         ui_bed_mesh_profiles_is_open() ||
         lv_obj_has_state(s.calibrate_start, LV_STATE_DISABLED)) return;
     const char *reason = mesh_action_reason();
-    if (reason[0]) { ui_value_set_text(s.calibrate_feedback, reason); return; }
+    if (reason[0]) { refresh_calibration_availability(); return; }
     uint32_t revision = s.mesh.mesh_revision;
     calibration_dispatching = true;
     bool sent = s.command && s.command("BED_MESH_CALIBRATE");
@@ -337,6 +355,9 @@ static void open_profiles_cb(lv_event_t *event)
         s.calibrate_confirm || calibration_dispatching ||
         (calibration.pending && calibration.owner == s.owner_generation) ||
         s.owner_generation != moonraker_config_generation()) return;
+    const uint32_t epoch = viewer_epoch;
+    ui_bed_mesh_refresh();
+    if (epoch != viewer_epoch || s.owner_generation != moonraker_config_generation()) return;
     ui_bed_mesh_profiles_show_cb(event);
     mesh_connection_refresh(NULL);
 }
@@ -382,7 +403,7 @@ static void calibrate_cb(lv_event_t *e)
         UI_FONT_BODY, UI_TEXT);
     lv_obj_set_style_text_line_space(warning, 4, 0);
     lv_obj_t *readiness = ui_form_text(body,
-        "Make sure the bed is clear and the printer is ready.",
+        calibration_ready,
         UI_FONT_CAPTION, UI_TEXT_MUTED);
     lv_obj_set_style_text_line_space(readiness, 4, 0);
     s.calibrate_feedback = readiness;
@@ -400,6 +421,7 @@ static void calibrate_cb(lv_event_t *e)
         confirm_calibrate_cb, NULL);
     if (s.calibrate_start) lv_obj_add_event_cb(s.calibrate_start, calibration_ref_deleted, LV_EVENT_DELETE, NULL);
     ui_form_finish(s.calibrate_confirm);
+    mesh_connection_refresh(NULL);
 }
 
 void ui_bed_mesh_close(void)

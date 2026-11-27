@@ -11,6 +11,7 @@ typedef void (*file_detail_loader_ready_cb_t)(
     const char *thumbnail_path,
     files_preview_revision_t revision);
 
+/* Start and cancel on the LVGL thread. Results are delivered on that thread. */
 bool file_detail_loader_start(
     const char *host,
     int port,

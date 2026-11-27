@@ -44,8 +44,6 @@ bool printer_file_controller_select_file(
         "PRINTER_FILE_SELECTED %s",
         thumbnail_session_selected_file());
 
-    thumbnail_session_save_last_selected_file();
-
     if (show_detail_popup) {
         show_detail_popup();
     }

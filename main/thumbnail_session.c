@@ -1,13 +1,7 @@
 #include "thumbnail_session.h"
 
 
-#include "esp_err.h"
-#include "esp_log.h"
-#include "nvs.h"
-
 #include "thumbnail_manager.h"
-
-static const char *TAG = "thumbnail_session";
 
 static char s_selected_file[160] = "";
 static char s_selected_thumbnail_path[192] = "";
@@ -62,38 +56,4 @@ void thumbnail_session_clear_png_buffer(void)
 void thumbnail_session_free_thumbnail(void)
 {
     thumbnail_session_clear_png_buffer();
-}
-
-void thumbnail_session_save_last_selected_file(void)
-{
-    if (!s_selected_file[0]) {
-        return;
-    }
-
-    nvs_handle_t handle;
-    esp_err_t error =
-        nvs_open("hmi", NVS_READWRITE, &handle);
-
-    if (error != ESP_OK) {
-        ESP_LOGW(TAG,
-                 "NVS last_file open failed: %s",
-                 esp_err_to_name(error));
-        return;
-    }
-
-    error = nvs_set_str(handle,
-                        "last_file",
-                        s_selected_file);
-
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
-    }
-
-    nvs_close(handle);
-
-    if (error != ESP_OK) {
-        ESP_LOGW(TAG,
-                 "NVS last_file save failed: %s",
-                 esp_err_to_name(error));
-    }
 }

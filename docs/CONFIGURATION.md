@@ -42,7 +42,7 @@ network assumptions.
 | `ui_theme` | `active`, `custom_id`, `accent`, `density`, `large_text`, `contrast`, `solid_glass`, `reduce_motion` | Appearance manager |
 | `time_cfg` | `zone_id` | Timezone configuration |
 | `ota` | `url` | OTA manager |
-| `hmi` | `last_file` | Thumbnail/session restore |
+| `hmi` | `last_file` | Legacy file selection; current firmware ignores this key |
 | `netcfg` | `pN_key`, `pN_cam`, `pN_tls` | Profile API key, primary camera URL, secure mode |
 | `moon_tls` | `ca_pem_N` | Per-profile CA trust store |
 | `netcfg` | `pN_cM`, `pN_nM`, `pN_vM`, `pN_cdef` | Additional camera URL/name, view transform, default camera |

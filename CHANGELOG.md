@@ -1,5 +1,20 @@
 # Changelog
 
+## [7.3.188-dev] - 2026-11-27
+
+- Stop writing the selected G-code path to flash when opening File Details; the old restore path is no longer used.
+- Report an unreadable metadata response instead of carrying over an HTTP error from an earlier attempt.
+
+## [7.3.187-dev] - 2026-11-26
+
+- Use one File Details metadata worker and keep only the newest waiting selection.
+- Stop retrying metadata requests after an explicit permission denial.
+
+## [7.3.186-dev] - 2026-11-26
+
+- Deliver File Details metadata on the next available UI tick so display activity cannot drop a completed result.
+- Discard pending details when the dialog closes or printer changes, including on rapid reselection.
+
 ## [7.3.185-dev] - 2026-11-25
 
 - Keep the last Files list visible during refresh and background failures, with a status in the breadcrumb.

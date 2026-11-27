@@ -1,6 +1,6 @@
 # Project file catalog
 
-This catalog reflects the v7.3.185-dev source list in `main/CMakeLists.txt`. Update it
+This catalog reflects the v7.3.188-dev source list in `main/CMakeLists.txt`. Update it
 when ownership or build membership changes.
 
 ## Application coordinator

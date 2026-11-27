@@ -4483,3 +4483,13 @@ offset in the same folder. Disconnect during a refresh: the last list should
 remain visible with a failure notice. Close and reopen Files or change active
 printers while a request is in flight; a late response must not populate
 the new view.
+
+For File Details delivery (v7.3.186-dev), open a file and leave the UI busy
+while metadata completes. Details and print readiness should update once the
+UI can run again. Close and reopen another file while an older request is still
+running; only the newer file's result should appear.
+
+For File Details worker scheduling (v7.3.187-dev), select several files while
+a request is pending. Only the final selection should be fetched after the
+current request finishes. An explicit permission denial should report the
+failure after one request, while transient errors retain normal retries.

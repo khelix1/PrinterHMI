@@ -18,5 +18,3 @@ void thumbnail_session_clear_thumbnail_path(void);
 
 void thumbnail_session_clear_png_buffer(void);
 void thumbnail_session_free_thumbnail(void);
-
-void thumbnail_session_save_last_selected_file(void);

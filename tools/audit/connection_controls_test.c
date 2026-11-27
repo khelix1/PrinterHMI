@@ -34,7 +34,7 @@ strcpy(live.printer_state,"paused");event(buttons[5],"RESUME");assert(recoveries
 lv_display_delete(d);lv_deinit();puts("PASS: disconnected/stale printing state, Klipper waiting/error/shutdown/startup, blocked direct events, restored idle/printing/paused actions and active-print tool controls");}
 #elif defined(TEST_METADATA)
 #include "file_detail_loader.c"
-static uint32_t profile=1;static unsigned callbacks,requests,allocations,frees;static bool switch_during_request,switch_during_lock;static void(*worker)(void*);static void*worker_arg;
+static uint32_t profile=1;static unsigned callbacks,requests,allocations,frees;static bool switch_during_request;static void(*worker)(void*);static void*worker_arg;
 uint32_t moonraker_config_generation(void){return profile;}
 void *test_calloc(size_t n,size_t z,unsigned caps){(void)caps;void*p=calloc(n,z);if(p)allocations++;return p;}
 void test_free(void*p){if(p){frees++;free(p);}}
@@ -42,18 +42,27 @@ size_t strlcpy(char*d,const char*s,size_t n){size_t size=strlen(s);if(n)snprintf
 int xTaskCreatePinnedToCore(void(*fn)(void*),const char*name,unsigned stack,void*arg,unsigned priority,void*task,int core){(void)name;(void)stack;(void)priority;(void)task;(void)core;worker=fn;worker_arg=arg;return pdPASS;}
 void vTaskDelete(void*p){assert(!p);}
 void vTaskDelay(unsigned ticks){(void)ticks;}
-bool bsp_display_lock(unsigned ms){(void)ms;if(switch_during_lock)profile++;return true;}
-void bsp_display_unlock(void){}
 const char *esp_err_to_name(esp_err_t e){(void)e;return "TIMEOUT";}
 void thumbnail_manager_url_encode(const char*a,char*b,size_t n){snprintf(b,n,"%s",a);}
 bool moonraker_fetch_file_metadata(const char*h,int port,const char*k,const char*file,char*body,size_t n,int*code,esp_err_t*error){(void)h;(void)port;(void)k;(void)file;requests++;*code=200;*error=ESP_OK;snprintf(body,n,"metadata");if(switch_during_request)profile++;return true;}
 bool printer_files_build_metadata_text(const char*f,const char*body,char*thumb,size_t tn,char*metadata,size_t mn,files_preview_revision_t *revision){(void)revision;(void)f;(void)body;snprintf(thumb,tn,"preview.png");snprintf(metadata,mn,"Details");return true;}
 static void ready(const char*f,bool ok,const char*m,const char*t,files_preview_revision_t revision){(void)revision;assert(f&&ok&&m&&t);callbacks++;}
 static void run(void){void*arg=worker_arg;worker_arg=NULL;worker(arg);}
-int main(void){assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));run();assert(callbacks==1&&requests==1);assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));profile++;run();assert(callbacks==1&&requests==1);
-assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));switch_during_request=true;run();assert(callbacks==1);switch_during_request=false;
-assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));switch_during_lock=true;run();assert(callbacks==1);switch_during_lock=false;
-assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));file_detail_loader_cancel();run();assert(callbacks==1&&allocations==frees);puts("PASS: metadata profile fence before request, during request and inside display lock; cancel and allocation cleanup");}
+int main(void){
+ lv_init();
+ assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));run();
+ assert(!callbacks&&requests==1&&s_completed);
+ detail_poll(s_poll_timer);assert(callbacks==1&&!s_poll_timer);
+ assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));profile++;run();
+ detail_poll(s_poll_timer);assert(callbacks==1&&requests==1&&!s_poll_timer);
+ assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));switch_during_request=true;run();
+ detail_poll(s_poll_timer);assert(callbacks==1);switch_during_request=false;
+ assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));run();assert(s_completed);
+ profile++;detail_poll(s_poll_timer);assert(callbacks==1&&!s_completed);
+ assert(file_detail_loader_start("host",7125,"key","job.gcode",ready));file_detail_loader_cancel();run();
+ assert(callbacks==1&&allocations==frees);lv_deinit();
+ puts("PASS: metadata profile fences before transport and before UI delivery, cancel and allocation cleanup");
+}
 #elif defined(TEST_MESH)
 #define s profile_state
 #include "ui_bed_mesh_profiles.c"

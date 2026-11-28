@@ -99,7 +99,7 @@ int main(void){
  thumbnail_manager_mark_failed();assert(thumbnail_manager_result()==THUMBNAIL_MANAGER_RESULT_FAILED);
  assert(thumbnail_manager_start_download_task("printer.local",7125,"job.gcode",".thumbs/job name.png",true,false,(files_preview_revision_t){0}));
  assert(thumbnail_manager_result()==THUMBNAIL_MANAGER_RESULT_LOADING&&!thumbnail_manager_start_download_task("printer.local",7125,"job.gcode",".thumbs/job name.png",true,false,(files_preview_revision_t){0}));
- worker(worker_arg);assert(fetches==1&&!delays&&deletes==1&&live_bytes==16&&thumbnail_manager_result()==THUMBNAIL_MANAGER_RESULT_READY&&!thumbnail_manager_force_refresh());
+ worker(worker_arg);assert(fetches==1&&!delays&&deletes==1&&live_bytes==16&&thumbnail_manager_result()==THUMBNAIL_MANAGER_RESULT_READY);
  assert(thumbnail_manager_png_data()==second&&thumbnail_manager_image_dsc()->data==second);
  assert(thumbnail_manager_publish_download("job.gcode")&&live_bytes==8);
  assert(thumbnail_manager_image_dsc()->data==thumbnail_manager_png_data()&&thumbnail_manager_image_dsc()->data_size==8);

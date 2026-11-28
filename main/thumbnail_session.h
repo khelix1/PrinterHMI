@@ -15,6 +15,3 @@ size_t thumbnail_session_metadata_info_size(void);
 
 void thumbnail_session_clear_selected_file(void);
 void thumbnail_session_clear_thumbnail_path(void);
-
-void thumbnail_session_clear_png_buffer(void);
-void thumbnail_session_free_thumbnail(void);

@@ -9,7 +9,7 @@ struct cJSON;
 typedef struct {
     char name[MOTION_DRIVER_NAME_MAX];
     bool run_valid, hold_valid, temperature_valid, status_valid;
-    bool warning, fault;
+    bool warning, fault, status_incomplete;
     double run_current, hold_current, temperature;
     char flags[128];
 } motion_driver_snapshot_t;

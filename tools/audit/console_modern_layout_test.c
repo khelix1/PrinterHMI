@@ -36,7 +36,7 @@ void moonraker_state_snapshot(moonraker_state_t *o){*o=state;}
 void ui_toast_show(ui_status_kind_t k,const char *t,const char *d){(void)k;(void)t;(void)d;}
 size_t console_controller_count(void){return entries;}
 uint32_t console_controller_latest_sequence(void){return sequence;}
-bool console_controller_get(size_t i,console_entry_t *e){if(i>=entries)return false;memset(e,0,sizeof(*e));e->sequence=sequence-(uint32_t)i;if(temperature_rows){
+bool console_controller_get(size_t i,console_entry_t *e){if(i>=entries)return false;memset(e,0,sizeof(*e));e->sequence=console_sequence_at(sequence,i);if(temperature_rows){
  const char *reports[]={"OK T0:210.0 /210.0","chamber_sensor:28.0 /0.0","T0:210.0 /210.0"};
  e->type=i==2?CONSOLE_ENTRY_WARNING:CONSOLE_ENTRY_RESPONSE;
  snprintf(e->message,sizeof(e->message),"%s",reports[i%3]);return true;
@@ -233,8 +233,50 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
  sequence+=3;refresh_timer_cb(NULL);
  assert(sequence_reads==reads+3);
  assert(s_rows->rows[37]==survivor && s_row_sequence[37]==survivor_id);
- assert(s_visible_count==CONSOLE_LOG_CAPACITY && s_row_sequence[CONSOLE_LOG_CAPACITY-1]==sequence);
- /* Filtered live rows must append in order despite previously hidden labels. */
+  assert(s_visible_count==CONSOLE_LOG_CAPACITY && s_row_sequence[CONSOLE_LOG_CAPACITY-1]==sequence);
+  /* A large burst must catch up over several ticks, preserving surviving
+   * labels and reusing the retired ones rather than rebuilding history. */
+  survivor=s_rows->rows[130];survivor_id=s_row_sequence[130];
+  const size_t burst=90;
+  sequence+=burst;reads=sequence_reads;
+  refresh_timer_cb(NULL);
+  assert(sequence_reads-reads<=CONSOLE_LOAD_READS&&s_rendered_sequence!=sequence);
+  assert(!strcmp(lv_label_get_text(s_filter_count),"Updating..."));
+  for(unsigned tick=0;tick<2*CONSOLE_LOG_CAPACITY&&s_rendered_sequence!=sequence;tick++){
+   reads=sequence_reads;refresh_timer_cb(NULL);
+   assert(sequence_reads-reads<=CONSOLE_LOAD_READS);
+   assert(lv_obj_get_child_count(s_output)==CONSOLE_LOG_CAPACITY);
+  }
+  assert(s_rendered_sequence==sequence&&s_visible_count==CONSOLE_LOG_CAPACITY);
+  assert(s_rows->rows[130-burst]==survivor&&s_row_sequence[130-burst]==survivor_id);
+  for(size_t j=0;j<s_visible_count;j++)assert(s_row_sequence[j]==sequence-CONSOLE_LOG_CAPACITY+1+j);
+
+  /* Falling more than one ring behind skips evicted entries. A later burst
+   * can arrive during catch-up without duplicating retained entries. */
+  sequence+=2*CONSOLE_LOG_CAPACITY;
+  refresh_timer_cb(NULL);
+  assert(s_rendered_sequence!=sequence&&s_visible_count==CONSOLE_LOG_CAPACITY-CONSOLE_LOAD_ROWS);
+  sequence+=17;
+  for(unsigned tick=0;tick<2*CONSOLE_LOG_CAPACITY&&s_rendered_sequence!=sequence;tick++){
+   reads=sequence_reads;refresh_timer_cb(NULL);
+   assert(sequence_reads-reads<=CONSOLE_LOAD_READS);
+  }
+  assert(s_rendered_sequence==sequence&&s_visible_count==CONSOLE_LOG_CAPACITY);
+  for(size_t j=0;j<s_visible_count;j++)assert(s_row_sequence[j]==sequence-CONSOLE_LOG_CAPACITY+1+j);
+
+  /* A sparse search still limits scans, even when none of the new
+   * entries needs a label. */
+  strcpy(s_query,"nothing matches this");rebuild_output();
+  assert(!s_visible_count);
+  sequence+=120;reads=sequence_reads;
+  refresh_timer_cb(NULL);
+  assert(sequence_reads-reads==CONSOLE_LOAD_READS&&s_rendered_sequence!=sequence&&!s_visible_count);
+  for(unsigned tick=0;tick<4&&s_rendered_sequence!=sequence;tick++)refresh_timer_cb(NULL);
+  assert(s_rendered_sequence==sequence&&!s_visible_count);
+  assert(!strcmp(lv_label_get_text(s_filter_count),"0 / 256"));
+  s_query[0]=0;rebuild_output();
+
+  /* Filtered live rows must append in order despite previously hidden labels. */
  s_filter=CONSOLE_FILTER_ERRORS;rebuild_output();
  reads=sequence_reads;sequence+=2;refresh_timer_cb(NULL);
  assert(sequence_reads==reads+2);
@@ -269,8 +311,28 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
  assert(!strcmp(lv_label_get_text(s_filter_count),"3 / 3"));
  assert(!lv_obj_has_flag(s_rows->rows[1],LV_OBJ_FLAG_HIDDEN));
  assert(strstr(lv_label_get_text(s_rows->rows[1]),"chamber_sensor"));
- click(s_temperature_button);reset_filters_cb(NULL);
- assert(!s_hide_temperatures&&!strcmp(lv_label_get_text(s_filter_count),"3 / 3"));
+  click(s_temperature_button);reset_filters_cb(NULL);
+  assert(!s_hide_temperatures&&!strcmp(lv_label_get_text(s_filter_count),"3 / 3"));
+
+  temperature_rows=false;entries=64;sequence=UINT32_MAX-5;rebuild_output();
+  survivor=s_rows->rows[48];survivor_id=s_row_sequence[48];
+  sequence=20;
+  for(unsigned tick=0;tick<8&&s_rendered_sequence!=sequence;tick++)refresh_timer_cb(NULL);
+  assert(s_rendered_sequence==sequence&&s_visible_count==entries);
+  assert(s_rows->rows[48-25]==survivor&&s_row_sequence[48-25]==survivor_id);
+  for(size_t j=0;j<entries;j++)assert(s_row_sequence[j]==console_sequence_at(sequence,entries-1-j));
+
+  reads=sequence_reads;
+  open_command_cb(NULL);assert(s_command_popup);
+  lv_textarea_set_text(s_command_input,"STATUS");
+  send_command_cb(NULL);
+  assert(!s_command_popup&&sequence_reads==reads+1&&s_rendered_sequence==sequence);
+
+  sequence+=100;refresh_timer_cb(NULL);
+  assert(s_rendered_sequence!=sequence);
+  clear_cb(NULL);
+  assert(!s_visible_count&&!strcmp(lv_label_get_text(s_filter_count),"0 / 0"));
+  reads=sequence_reads;refresh_timer_cb(NULL);assert(sequence_reads==reads);
 
  ui_console_hide();
  lv_display_delete(d);lv_deinit();puts("PASS: Console layouts/history/filters/editor, owner/offline send guards, rejection retention, reentrant send, timer-balanced external deletion, stale callbacks, no-op refresh and pressed/focused/checked/disabled button frames across themes/densities/text sizes/viewports");return 0;}

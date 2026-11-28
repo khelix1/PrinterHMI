@@ -11,7 +11,7 @@
 #include "ui_value_update.h"
 #include "printer_connection_policy.h"
 
-static lv_obj_t *s_popup, *s_body;
+static lv_obj_t *s_popup, *s_body, *s_close;
 static lv_timer_t *s_timer;
 static uint32_t s_owner, s_epoch;
 static bool s_query_dispatching;
@@ -21,7 +21,7 @@ static void endstop_retire_popup(void)
 {
     if (s_timer) lv_timer_delete(s_timer);
     s_timer = NULL;
-    s_popup = s_body = NULL;
+    s_popup = s_body = s_close = NULL;
     ++s_epoch;
     endstop_status_controller_reset();
 }
@@ -44,7 +44,18 @@ static void body_deleted(lv_event_t *event)
     s_timer = NULL;
     endstop_status_controller_reset();
 }
-static void close_cb(lv_event_t *event) { (void)event; ui_endstop_status_close(); }
+static void close_cb(lv_event_t *event)
+{
+    if (s_popup && s_close && lv_event_get_code(event) == LV_EVENT_CLICKED &&
+        lv_event_get_target_obj(event) == s_close && lv_event_get_current_target_obj(event) == s_close &&
+        !lv_obj_has_state(s_close, LV_STATE_DISABLED))
+        ui_endstop_status_close();
+}
+
+static void close_deleted(lv_event_t *event)
+{
+    if (lv_event_get_target_obj(event) == s_close) s_close = NULL;
+}
 
 static void refresh(lv_timer_t *timer)
 {
@@ -62,13 +73,22 @@ static void refresh(lv_timer_t *timer)
     moonraker_state_t state;
     moonraker_state_snapshot(&state);
     if (epoch != s_epoch || owner != moonraker_config_generation() || !s_body) return;
-    if (printer_connection_reason(&state)[0] || !moonraker_live_websocket_connected()) {
+    const char *reason = printer_connection_reason(&state);
+    if (reason[0] || !moonraker_live_websocket_connected()) {
         endstop_status_controller_reset();
-        ui_value_set_text(s_body, "Live readings unavailable. Waiting for the printer...");
+        s_next_query = 0;
+        if (reason[0]) {
+            char text[144];
+            snprintf(text, sizeof(text), "Live readings unavailable. %s", reason);
+            ui_value_set_text(s_body, text);
+        } else {
+            ui_value_set_text(s_body, "Live readings unavailable. Waiting for the WebSocket...");
+        }
         return;
     }
     if (!strcmp(state.printer_state, "printing") || !strcmp(state.printer_state, "paused")) {
         endstop_status_controller_reset();
+        s_next_query = 0;
         ui_value_set_text(s_body, "Readings paused during a print.\nResume checks when the printer is idle.");
         return;
     }
@@ -85,21 +105,20 @@ static void refresh(lv_timer_t *timer)
         bool accepted = moonraker_live_websocket_request_endstops(id);
         s_query_dispatching = false;
         if (epoch != s_epoch || owner != moonraker_config_generation() || !s_body) return;
-        if (!accepted) endstop_status_controller_failed("Could not request endstops. Retrying...");
+        if (!accepted) endstop_status_controller_failed(id, owner, "Could not request endstops. Retrying...");
         if (epoch != s_epoch || owner != moonraker_config_generation() || !s_body) return;
         endstop_status_controller_snapshot(&status);
     }
     if (epoch != s_epoch || owner != moonraker_config_generation() || !s_body) return;
-    if (status.waiting) {
-        /* Keep the last rendered sample briefly; never manufacture a new state. */
-        if (!status.count && now - status.updated_us < 500000LL) return;
-        ui_value_set_text(s_body, "Waiting for live endstop readings...");
-    } else if (!status.valid) {
-        ui_value_set_text(s_body, status.error[0] ? status.error : "Waiting for the first sample...");
+    if (!status.valid) {
+        ui_value_set_text(s_body, status.error[0] ? status.error : "Waiting for the first live sample...");
     } else {
-        char text[1024];
+        char text[1024] = "";
         size_t used = 0;
-        text[0] = 0;
+        if (status.error[0])
+            used = (size_t)snprintf(text, sizeof(text), "%s\n\nLast reported readings:\n", status.error);
+        else if (status.waiting)
+            used = (size_t)snprintf(text, sizeof(text), "Refreshing. Last reported readings:\n");
         for (size_t i = 0; i < status.count; ++i) {
             int length = snprintf(text + used, sizeof(text) - used, "%s:  %s\n",
                 status.items[i].name, status.items[i].triggered ? "TRIGGERED" : "OPEN");
@@ -114,7 +133,7 @@ static void refresh(lv_timer_t *timer)
 
 void ui_endstop_status_show(void)
 {
-    if (s_popup && s_owner != moonraker_config_generation()) ui_endstop_status_close();
+    if (s_popup && (s_owner != moonraker_config_generation() || !s_body)) ui_endstop_status_close();
     if (s_popup) { lv_obj_move_foreground(s_popup); return; }
     ++s_epoch;
     s_owner = moonraker_config_generation();
@@ -127,12 +146,14 @@ void ui_endstop_status_show(void)
 
     lv_obj_t *list = ui_cal_dialog_body(s_popup);
     s_body = ui_cal_dialog_text(list, "Waiting for the first live sample...");
+    if (!s_body) { ui_endstop_status_close(); return; }
     ui_apply_custom_label_style(s_body,UI_FONT_BODY,UI_TEXT);
     lv_obj_set_style_text_line_space(s_body,6,0);
     lv_obj_add_event_cb(s_body, body_deleted, LV_EVENT_DELETE, NULL);
     ui_cal_dialog_caption(list,"Live readings every 2 seconds while idle. Sensorless endstops may only trigger during homing.");
 
-    ui_cal_dialog_action(s_popup, UI_POPUP_ACTION_CLOSE, "Close", close_cb, NULL, NULL);
+    s_close = ui_cal_dialog_action(s_popup, UI_POPUP_ACTION_CLOSE, "Close", close_cb, NULL, NULL);
+    if (s_close) lv_obj_add_event_cb(s_close, close_deleted, LV_EVENT_DELETE, NULL);
     s_timer = lv_timer_create(refresh, 250, NULL);
     refresh(NULL);
 }

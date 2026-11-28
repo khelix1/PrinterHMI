@@ -39,21 +39,57 @@ static void owner_locked(uint32_t generation)
 
 void motion_diagnostics_controller_update_objects(const struct cJSON *objects)
 {
-    if (!s_store) return;
+    if (!s_store || !cJSON_IsArray(objects)) return;
     uint32_t generation = moonraker_config_generation();
-    portENTER_CRITICAL(&s_lock);
-    owner_locked(generation);
-    s_store->driver_count = 0;
-    s_store->drivers_truncated = false;
-    memset(s_store->drivers, 0, sizeof(s_store->drivers));
-    s_store->discovered = cJSON_IsArray(objects);
+    const char *names[MOTION_DRIVER_MAX];
+    size_t count = 0;
+    bool omitted = false;
     const cJSON *entry;
     cJSON_ArrayForEach(entry, objects) {
-        if (!cJSON_IsString(entry) || strncmp(entry->valuestring, "tmc", 3) ||
-            !strchr(entry->valuestring, ' ')) continue;
-        if (s_store->driver_count == MOTION_DRIVER_MAX) { s_store->drivers_truncated = true; continue; }
-        motion_driver_snapshot_t *driver = &s_store->drivers[s_store->driver_count++];
-        snprintf(driver->name, sizeof(driver->name), "%s", entry->valuestring);
+        if (!cJSON_IsString(entry) || strncmp(entry->valuestring, "tmc", 3)) continue;
+        const char *name = entry->valuestring;
+        const char *instance = strchr(name, ' ');
+        if (!instance || !instance[1] || strlen(name) >= MOTION_DRIVER_NAME_MAX ||
+            strpbrk(name, "\r\n\t")) {
+            omitted = true;
+            continue;
+        }
+        size_t index = 0;
+        while (index < count && strcmp(names[index], name)) ++index;
+        if (index < count) continue;
+        if (count == MOTION_DRIVER_MAX) { omitted = true; continue; }
+        names[count++] = name;
+    }
+
+    portENTER_CRITICAL(&s_lock);
+    if (generation == moonraker_config_generation()) {
+        owner_locked(generation);
+        size_t occupied = 0;
+        for (size_t old = 0; old < s_store->driver_count; ++old) {
+            size_t next = 0;
+            while (next < count && strcmp(s_store->drivers[old].name, names[next])) ++next;
+            if (next < count) s_store->drivers[occupied++] = s_store->drivers[old];
+        }
+        /* Swap retained snapshots into their new positions; new drivers
+         * start without readings. */
+        for (size_t i = 0; i < count; ++i) {
+            size_t old = i;
+            while (old < occupied && strcmp(s_store->drivers[old].name, names[i])) ++old;
+            if (old == occupied) {
+                ++occupied;
+                s_store->drivers[old] = (motion_driver_snapshot_t){0};
+                snprintf(s_store->drivers[old].name, MOTION_DRIVER_NAME_MAX, "%s", names[i]);
+            }
+            if (old != i) {
+                motion_driver_snapshot_t displaced = s_store->drivers[i];
+                s_store->drivers[i] = s_store->drivers[old];
+                s_store->drivers[old] = displaced;
+            }
+        }
+        memset(s_store->drivers + count, 0, (MOTION_DRIVER_MAX - count) * sizeof(s_store->drivers[0]));
+        s_store->driver_count = count;
+        s_store->drivers_truncated = omitted;
+        s_store->discovered = true;
     }
     portEXIT_CRITICAL(&s_lock);
 }
@@ -100,12 +136,6 @@ void motion_diagnostics_controller_update_config(const struct cJSON *config)
     portEXIT_CRITICAL(&s_lock);
 }
 
-static bool flag(const cJSON *status, const char *name)
-{
-    const cJSON *value = cJSON_GetObjectItemCaseSensitive(status, name);
-    return cJSON_IsTrue(value) || (cJSON_IsNumber(value) && isfinite(value->valuedouble) && value->valuedouble != 0);
-}
-
 static void update_driver(motion_driver_snapshot_t *driver, const cJSON *object)
 {
     const char *fields[] = {"run_current", "hold_current", "temperature"};
@@ -113,11 +143,12 @@ static void update_driver(motion_driver_snapshot_t *driver, const cJSON *object)
     double *values[] = {&driver->run_current, &driver->hold_current, &driver->temperature};
     for (size_t i = 0; i < 3; ++i) {
         const cJSON *entry = cJSON_GetObjectItemCaseSensitive(object, fields[i]);
-        if (entry) *valid[i] = number(entry, values[i]) && (i == 2 || *values[i] >= 0);
+        if (entry) *valid[i] = number(entry, values[i]) && *values[i] >= (i == 2 ? -273.15 : 0);
     }
     const cJSON *status = cJSON_GetObjectItemCaseSensitive(object, "drv_status");
     if (!status) return; /* Partial updates retain fields not supplied. */
     driver->status_valid = cJSON_IsObject(status);
+    driver->status_incomplete = false;
     driver->warning = driver->fault = false;
     driver->flags[0] = 0;
     if (!driver->status_valid) return;
@@ -131,7 +162,14 @@ static void update_driver(motion_driver_snapshot_t *driver, const cJSON *object)
         {"t150", "Temperature threshold 150C", false}, {"t157", "Temperature threshold 157C", false}
     };
     for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i) {
-        if (!flag(status, flags[i].key)) continue;
+        const cJSON *value = cJSON_GetObjectItemCaseSensitive(status, flags[i].key);
+        if (!value) continue;
+        if (!cJSON_IsBool(value) &&
+            (!cJSON_IsNumber(value) || (value->valuedouble != 0 && value->valuedouble != 1))) {
+            driver->status_incomplete = true;
+            continue;
+        }
+        if (!cJSON_IsTrue(value) && (!cJSON_IsNumber(value) || value->valuedouble == 0)) continue;
         if (flags[i].fault) driver->fault = true; else driver->warning = true;
         size_t used = strlen(driver->flags);
         if (used < sizeof(driver->flags) - 1)

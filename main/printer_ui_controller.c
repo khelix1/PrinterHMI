@@ -255,8 +255,7 @@ void printer_ui_controller_refresh(
     if (ctx->printer_panel) {
         ui_printer_preview_show(
             ctx->printer_state,
-            ctx->printer_file,
-            ctx->selected_preview_file);
+            ctx->printer_file);
     }
 
     ui_printer_info_cards_refresh_live(

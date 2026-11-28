@@ -34,7 +34,6 @@ typedef struct {
     const char *banner_text;
     const char *printer_state;
     const char *printer_file;
-    const char *selected_preview_file;
 
     double live_velocity;
     double live_flow;

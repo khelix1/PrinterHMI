@@ -10,6 +10,19 @@ static endstop_status_snapshot_t s_status;
 static uint32_t s_request = ENDSTOP_REQUEST_FIRST;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
+static void fail_locked(int64_t now, const char *message)
+{
+    s_status.updated_us = now;
+    s_status.waiting = false;
+    snprintf(s_status.error, sizeof(s_status.error), "%s", message);
+}
+
+static void expire_locked(int64_t now)
+{
+    if (s_status.waiting && now - s_status.updated_us >= ENDSTOP_QUERY_TIMEOUT_US)
+        fail_locked(now, "Endstop query timed out. Retrying...");
+}
+
 void endstop_status_controller_reset(void)
 {
     portENTER_CRITICAL(&s_lock);
@@ -22,8 +35,9 @@ uint32_t endstop_status_controller_begin(uint32_t generation)
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_lock);
     if (++s_request >= 0x80000000U) s_request = ENDSTOP_REQUEST_FIRST;
-    memset(&s_status, 0, sizeof(s_status));
+    if (s_status.owner_generation != generation) memset(&s_status, 0, sizeof(s_status));
     s_status.waiting = true;
+    s_status.error[0] = '\0';
     s_status.owner_generation = generation;
     s_status.request_id = s_request;
     s_status.updated_us = now;
@@ -32,14 +46,12 @@ uint32_t endstop_status_controller_begin(uint32_t generation)
     return id;
 }
 
-void endstop_status_controller_failed(const char *message)
+void endstop_status_controller_failed(uint32_t id, uint32_t generation, const char *message)
 {
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_lock);
-    s_status.updated_us = now;
-    s_status.waiting = false;
-    s_status.valid = false;
-    snprintf(s_status.error, sizeof(s_status.error), "%s", message);
+    if (s_status.waiting && s_status.request_id == id && s_status.owner_generation == generation)
+        fail_locked(now, message);
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -62,18 +74,34 @@ bool endstop_status_controller_merge(const struct cJSON *root, uint32_t generati
             cJSON_IsString(message) ? message->valuestring : "Endstop query failed.");
     } else {
         const cJSON *entry;
+        bool invalid = false;
         cJSON_ArrayForEach(entry, result) {
-            if (!entry->string || !cJSON_IsString(entry) ||
-                (strcmp(entry->valuestring, "open") && strcmp(entry->valuestring, "TRIGGERED"))) continue;
+            if (!entry->string || !entry->string[0] || strlen(entry->string) >= ENDSTOP_STATUS_NAME_MAX ||
+                strpbrk(entry->string, "\r\n\t") || !cJSON_IsString(entry) ||
+                (strcmp(entry->valuestring, "open") && strcmp(entry->valuestring, "TRIGGERED"))) {
+                invalid = true;
+                continue;
+            }
             if (next.count == ENDSTOP_STATUS_MAX) { next.truncated = true; continue; }
             snprintf(next.items[next.count].name, ENDSTOP_STATUS_NAME_MAX, "%s", entry->string);
             next.items[next.count++].triggered = !strcmp(entry->valuestring, "TRIGGERED");
         }
-        next.valid = true;
+        if (invalid && !next.count) {
+            snprintf(next.error, sizeof(next.error), "No valid endstop readings in the reply. Retrying...");
+        } else {
+            next.truncated |= invalid;
+            next.valid = true;
+        }
     }
     portENTER_CRITICAL(&s_lock);
     if (s_status.waiting && s_status.request_id == next.request_id &&
-        s_status.owner_generation == generation) s_status = next;
+        s_status.owner_generation == generation) {
+        expire_locked(next.updated_us);
+        if (s_status.waiting) {
+            if (next.valid) s_status = next;
+            else fail_locked(next.updated_us, next.error);
+        }
+    }
     portEXIT_CRITICAL(&s_lock);
     return true; /* Consume even a late response from a closed viewer. */
 }
@@ -83,12 +111,7 @@ void endstop_status_controller_snapshot(endstop_status_snapshot_t *out)
     if (!out) return;
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_lock);
-    if (s_status.waiting && now - s_status.updated_us >= 5000000LL) {
-        s_status.waiting = false;
-        s_status.valid = false;
-        s_status.updated_us = now;
-        snprintf(s_status.error, sizeof(s_status.error), "Endstop query timed out. Retrying...");
-    }
+    expire_locked(now);
     *out = s_status;
     portEXIT_CRITICAL(&s_lock);
 }

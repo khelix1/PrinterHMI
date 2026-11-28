@@ -12,8 +12,7 @@ void ui_printer_preview_create(lv_obj_t *parent);
 
 void ui_printer_preview_show(
     const char *printer_state,
-    const char *printer_file,
-    const char *selected_file);
+    const char *printer_file);
 
 void ui_printer_preview_reset(void);
 void ui_printer_preview_destroy_refs(void);
@@ -22,4 +21,3 @@ char *ui_printer_preview_canvas_file(void);
 
 lv_obj_t **ui_printer_preview_canvas_ref(void);
 lv_obj_t **ui_printer_preview_image_ref(void);
-

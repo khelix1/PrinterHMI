@@ -192,7 +192,22 @@ static void refresh_files(void){refreshes++;}
 static bool print_accept=true, print_uncertain;
 static unsigned start_attempts;
 static void (*start_hook)(void);
-static bool start_job(const char *filename){assert(filename&&s_detail_filename&&!strcmp(filename,s_detail_filename));char expected[256];snprintf(expected,sizeof(expected),"%s",filename);start_attempts++;if(start_hook)start_hook();assert(!strcmp(filename,expected));if(print_accept){starts++;print_confirm_cancel(NULL);}else if(print_uncertain)ui_files_print_unconfirmed();else ui_files_print_feedback("Moonraker rejected the start request. Check connection and retry.");return print_accept;}
+static bool defer_start;
+static uint32_t deferred_request;
+static bool start_job(const char *filename, uint32_t request, uint32_t generation, uint32_t job)
+{
+ assert(filename&&s_detail_filename&&!strcmp(filename,s_detail_filename));
+ assert(generation==s_print_confirm_generation&&job==s_print_confirm_job);
+ char expected[256];snprintf(expected,sizeof(expected),"%s",filename);
+ start_attempts++;
+ if(start_hook)start_hook();
+ assert(!strcmp(filename,expected));
+ if(defer_start){deferred_request=request;return true;}
+ if(print_accept)starts++;
+ if(ui_files_print_complete(request,print_accept,print_uncertain,"Moonraker rejected the start request. Check connection and retry."))
+  print_confirm_cancel(NULL);
+ return true;
+}
 static void cancel_job(void){cancels++;ui_files_close_detail_popup();}
 static lv_point_t files_touch;
 static bool files_touch_down;
@@ -867,9 +882,21 @@ static void file_detail_allocation_check(void)
  lv_obj_delete(s_print_connection_label);
  lv_obj_delete(s_print_accept_button);
  detail_connection_refresh(NULL);print_confirm_accept(NULL);
- assert(!s_print_connection_label&&!s_print_accept_button&&start_attempts==before);
- print_confirm_cancel(NULL);
- lv_obj_delete(s_detail_start_button);detail_start_event_cb(NULL);
+  assert(!s_print_connection_label&&!s_print_accept_button&&start_attempts==before);
+  print_confirm_cancel(NULL);
+  defer_start=true;
+  detail_start_event_cb(NULL);assert(s_print_confirm_popup);
+  print_confirm_accept(NULL);assert(deferred_request&&s_print_confirm_popup&&start_attempts==before+1);
+  assert(strstr(lv_label_get_text(s_print_connection_label),"Sending"));
+  assert(!strcmp(lv_label_get_text(s_print_cancel_label),"Close"));
+  print_confirm_accept(NULL);assert(start_attempts==before+1);
+  print_confirm_cancel(NULL);
+  assert(!ui_files_print_complete(deferred_request+1,true,false,NULL)&&s_files_print_dispatching);
+  assert(!ui_files_print_complete(deferred_request,true,false,NULL)&&!s_files_print_dispatching);
+  assert(s_file_detail_popup&&lv_obj_has_state(s_detail_start_button,LV_STATE_DISABLED));
+  lv_tick_inc(FILES_START_ACK_WAIT_MS);
+  defer_start=false;
+  lv_obj_delete(s_detail_start_button);detail_start_event_cb(NULL);
  assert(!s_detail_start_button&&!s_print_confirm_popup);
  ui_files_hide();
 }

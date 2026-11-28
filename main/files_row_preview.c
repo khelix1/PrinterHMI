@@ -30,21 +30,23 @@
  * after scrolling beyond 24 slots or overflowing a twelve-job queue. */
 #define ROW_PREVIEW_SLOT_COUNT 64
 #define ROW_PREVIEW_QUEUE_LENGTH ROW_PREVIEW_SLOT_COUNT
-#define ROW_PREVIEW_METADATA_SIZE 8192
+#define ROW_PREVIEW_PUBLISH_BATCH 4
 
 typedef enum {
     ROW_PREVIEW_EMPTY = 0,
     ROW_PREVIEW_IDLE,
     ROW_PREVIEW_QUEUED,
     ROW_PREVIEW_LOADING,
+    ROW_PREVIEW_RENDERED,
     ROW_PREVIEW_READY,
     ROW_PREVIEW_FAILED,
 } row_preview_state_t;
 
 typedef struct {
-    char file[160];
+    char file[PRINTER_FILES_MAX_PATH];
     uint16_t *pixels;
     lv_image_dsc_t image;
+    uint16_t width, height;
     uint32_t generation;
     uint64_t revision;
     row_preview_state_t state;
@@ -59,9 +61,10 @@ static row_preview_slot_t *s_slots;
 static QueueHandle_t s_queue;
 static SemaphoreHandle_t s_lock;
 static bool s_worker_started;
+static lv_timer_t *s_publish_timer;
 static uint32_t s_generation,s_profile_generation;
-static char s_host[128];
-static char s_api_key[128];
+static char s_host[MOONRAKER_CONFIG_HOST_LENGTH];
+static char s_api_key[MOONRAKER_CONFIG_API_KEY_LENGTH];
 static int s_port;
 static bool s_sd_available;
 static files_row_preview_ready_cb_t s_ready_cb;
@@ -126,13 +129,13 @@ static bool fetch_preview_png(
 
     char *metadata = heap_caps_calloc(
         1,
-        ROW_PREVIEW_METADATA_SIZE,
+        MOONRAKER_METADATA_CAPACITY,
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
     if (!metadata) {
         metadata = heap_caps_calloc(
             1,
-            ROW_PREVIEW_METADATA_SIZE,
+            MOONRAKER_METADATA_CAPACITY,
             MALLOC_CAP_8BIT);
     }
 
@@ -152,7 +155,7 @@ static bool fetch_preview_png(
         api_key,
         encoded_file,
         metadata,
-        ROW_PREVIEW_METADATA_SIZE,
+        MOONRAKER_METADATA_CAPACITY,
         &http_code,
         &error);
 
@@ -186,51 +189,80 @@ static bool fetch_preview_png(
     return true;
 }
 
-/* Publication follows the UI lock order: display, then slot mutex. The worker
- * transfers its completed staging buffer rather than allocating/copying again.
- */
-static void publish_preview_result(const row_preview_job_t *job, const char *file,
+/* Each slot owns at most one rendered buffer. The worker never binds images. */
+static void stage_preview_result(const row_preview_job_t *job, const char *file,
     uint16_t **rendered, bool rendered_ok, int width, int height)
 {
-    if (!rendered_ok) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (preview_job_current_locked(job, file))
-            s_slots[job->slot].state = ROW_PREVIEW_FAILED;
-        xSemaphoreGive(s_lock);
-        return;
-    }
-    if (!preview_job_current(job, file) || !bsp_display_lock(0)) return;
-    const lv_image_dsc_t *ready_image = NULL;
-    files_row_preview_ready_cb_t ready_cb = NULL;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool current = preview_job_current_locked(job, file);
-    if (current && *rendered && width > 0 && height > 0 &&
-        width <= ROW_PREVIEW_WIDTH && height <= ROW_PREVIEW_HEIGHT) {
+    if (preview_job_current_locked(job, file)) {
         row_preview_slot_t *slot = &s_slots[job->slot];
-        lv_image_cache_drop(&slot->image);
-        heap_caps_free(slot->pixels);
-        slot->pixels = *rendered;
-        *rendered = NULL; /* Ownership transferred to this bounded slot. */
-        lv_image_dsc_t *image = &slot->image;
-        memset(image, 0, sizeof(*image));
-#if defined(LV_IMAGE_HEADER_MAGIC)
-        image->header.magic = LV_IMAGE_HEADER_MAGIC;
-#endif
-        image->header.cf = LV_COLOR_FORMAT_RGB565;
-        image->header.w = width;
-        image->header.h = height;
-        image->header.stride = width * sizeof(uint16_t);
-        image->data_size = width * height * sizeof(uint16_t);
-        image->data = (const uint8_t *)slot->pixels;
-        slot->state = ROW_PREVIEW_READY;
-        ready_image = image;
-        ready_cb = s_ready_cb;
-    } else if (current) {
-        s_slots[job->slot].state = ROW_PREVIEW_FAILED;
+        slot->state = ROW_PREVIEW_FAILED;
+        if (rendered_ok && *rendered && width > 0 && height > 0 &&
+            width <= ROW_PREVIEW_WIDTH && height <= ROW_PREVIEW_HEIGHT) {
+            slot->pixels = *rendered;
+            *rendered = NULL;
+            slot->width = width;
+            slot->height = height;
+            slot->state = ROW_PREVIEW_RENDERED;
+        }
     }
     xSemaphoreGive(s_lock);
-    if (ready_image && ready_cb) ready_cb(file, ready_image);
-    bsp_display_unlock();
+}
+
+static void reset_slot_image(row_preview_slot_t *slot)
+{
+    if (slot->image.data) lv_image_cache_drop(&slot->image);
+    memset(&slot->image, 0, sizeof(slot->image));
+    heap_caps_free(slot->pixels);
+    slot->pixels = NULL;
+}
+
+static void publish_previews(lv_timer_t *timer)
+{
+    bool pending = false;
+    unsigned published = 0;
+    uint32_t generation = s_generation;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int index = 0; index < ROW_PREVIEW_SLOT_COUNT; ++index) {
+        if (s_profile_generation != moonraker_config_generation()) {
+            xSemaphoreGive(s_lock);
+            files_row_preview_suspend();
+            return;
+        }
+        row_preview_slot_t *slot = &s_slots[index];
+        const lv_image_dsc_t *image = NULL;
+        char file[sizeof(slot->file)];
+        files_row_preview_ready_cb_t ready = s_ready_cb;
+        if (slot->state == ROW_PREVIEW_RENDERED && published < ROW_PREVIEW_PUBLISH_BATCH) {
+            slot->image = (lv_image_dsc_t){
+                .header = {
+                    .magic = LV_IMAGE_HEADER_MAGIC,
+                    .cf = LV_COLOR_FORMAT_RGB565,
+                    .w = slot->width,
+                    .h = slot->height,
+                    .stride = slot->width * sizeof(uint16_t),
+                },
+                .data_size = (size_t)slot->width * slot->height * sizeof(uint16_t),
+                .data = (const uint8_t *)slot->pixels,
+            };
+            slot->state = ROW_PREVIEW_READY;
+            image = &slot->image;
+            memcpy(file, slot->file, sizeof(file));
+            ++published;
+        }
+        pending |= slot->state == ROW_PREVIEW_RENDERED ||
+                   slot->state == ROW_PREVIEW_QUEUED || slot->state == ROW_PREVIEW_LOADING;
+
+        if (image && ready) {
+            xSemaphoreGive(s_lock);
+            ready(file, image);
+            /* Delivery can close the browser or start a new list generation. */
+            if (generation != s_generation) return;
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (!pending) lv_timer_pause(timer);
 }
 
 static void preview_worker(void *arg)
@@ -245,7 +277,7 @@ static void preview_worker(void *arg)
 
         char host[sizeof(s_host)];
         char api_key[sizeof(s_api_key)];
-        char file[160];
+        char file[PRINTER_FILES_MAX_PATH];
         int port = 0;
         bool sd_available = false;uint64_t revision=0;
 
@@ -305,7 +337,7 @@ static void preview_worker(void *arg)
         heap_caps_free(png);
         volatile char *key_bytes=api_key;for(size_t i=0;i<sizeof(api_key);i++)key_bytes[i]=0;
 
-        publish_preview_result(&job, file, &rendered, rendered_ok, width, height);
+        stage_preview_result(&job, file, &rendered, rendered_ok, width, height);
         heap_caps_free(rendered);
 
     }
@@ -344,7 +376,12 @@ void files_row_preview_begin(
         if(same&&slot->state==ROW_PREVIEW_READY&&slot->pixels&&slot->revision)
             for(size_t i=0;i<count;i++)if(revisions[i]==slot->revision&&!strcmp(entries[i].path,slot->file)){keep=true;break;}
         slot->generation=s_generation;
-        if(!keep){slot->file[0]=0;slot->revision=0;slot->state=ROW_PREVIEW_EMPTY;}
+        if (!keep) {
+            reset_slot_image(slot);
+            slot->file[0] = '\0';
+            slot->revision = 0;
+            slot->state = ROW_PREVIEW_EMPTY;
+        }
     }
     for(size_t i=0;i<count;i++){
         bool found=false;
@@ -357,6 +394,7 @@ void files_row_preview_begin(
 
     xQueueReset(s_queue);
     xSemaphoreGive(s_lock);
+    if (s_publish_timer) lv_timer_pause(s_publish_timer);
 
     if (!s_worker_started) {
         BaseType_t result = xTaskCreatePinnedToCore(
@@ -378,10 +416,32 @@ void files_row_preview_begin(
 void files_row_preview_suspend(void)
 {
     if (!s_slots || !s_lock || !s_queue) return;
+    if (s_publish_timer) {
+        lv_timer_delete(s_publish_timer);
+        s_publish_timer = NULL;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (++s_generation == 0) s_generation = 1;
     s_ready_cb = NULL;
     xQueueReset(s_queue);
+    for (int index = 0; index < ROW_PREVIEW_SLOT_COUNT; ++index) {
+        row_preview_slot_t *slot = &s_slots[index];
+        if (slot->state != ROW_PREVIEW_READY) {
+            reset_slot_image(slot);
+            slot->state = ROW_PREVIEW_EMPTY;
+        }
+    }
+    xSemaphoreGive(s_lock);
+}
+
+void files_row_preview_retry_failed(void)
+{
+    if (!s_worker_started) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int index = 0; index < ROW_PREVIEW_SLOT_COUNT; ++index) {
+        if (s_slots[index].state == ROW_PREVIEW_FAILED)
+            s_slots[index].state = ROW_PREVIEW_IDLE;
+    }
     xSemaphoreGive(s_lock);
 }
 
@@ -436,7 +496,13 @@ void files_row_preview_request(const char *file)
 
     /* Queue under the slot lock so begin() cannot reset the queue between
      * reserving this slot and submitting its job. Preserve it for retry. */
-    if (job.slot >= 0 && xQueueSend(s_queue, &job, 0) != pdTRUE)
-        s_slots[job.slot].state = ROW_PREVIEW_IDLE;
+    if (job.slot >= 0) {
+        if (!s_publish_timer)
+            s_publish_timer = lv_timer_create(publish_previews, 50, NULL);
+        if (s_publish_timer && xQueueSend(s_queue, &job, 0) == pdTRUE)
+            lv_timer_resume(s_publish_timer);
+        else
+            s_slots[job.slot].state = ROW_PREVIEW_IDLE;
+    }
     xSemaphoreGive(s_lock);
 }

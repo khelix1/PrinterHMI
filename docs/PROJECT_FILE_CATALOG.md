@@ -1,6 +1,6 @@
 # Project file catalog
 
-This catalog reflects the v7.3.188-dev source list in `main/CMakeLists.txt`. Update it
+This catalog reflects the v7.3.197-dev source list in `main/CMakeLists.txt`. Update it
 when ownership or build membership changes.
 
 ## Application coordinator
@@ -49,6 +49,7 @@ when ownership or build membership changes.
 | `ui_printer_popups` | Temperature, fan, cancel and exclude-object interactions |
 | `printer_controller`, `printer_ui_controller` | Printer policy and UI command routing |
 | `printer_file_controller`, `printer_files` | Selected-file policy and file metadata parsing |
+| `file_print_start` | Single background print-start request with printer/job checks and display-thread completion |
 | `print_estimate_metadata`, `printer_layer_resolver` | Active-job metadata cache and pure layer calculations |
 
 ## Calibration, Bed Mesh, Devices, Macros and Console
@@ -91,7 +92,7 @@ when ownership or build membership changes.
 | Modules | Ownership |
 | --- | --- |
 | `ui_files`, `files_page_controller` | Files page and behavior routing |
-| `files_row_preview`, `file_detail_loader` | Bounded PSRAM row previews with display-locked buffer transfer, and long-press detail work |
+| `files_row_preview`, `file_detail_loader` | Bounded PSRAM row previews and file metadata, with display-thread result timers |
 | `files_row_rgb_cache` | Bounded revision-aware decoded Files row storage on SD |
 | `thumbnail_manager`, `thumbnail_cache_io`, `thumbnail_render` | Thumbnail download/cache state, serialized SD I/O with scoped retention, and RGB565 rendering |
 | `thumbnail_session`, `thumbnail_preview_coordinator`, `printer_preview_identity.h` | Selected-file state, live preview coordination and G-code path matching |

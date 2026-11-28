@@ -37,34 +37,36 @@ static void tap(lv_indev_t *input,lv_obj_t *object){lv_obj_update_layout(panel);
 static lv_obj_t *retired_slots[4];
 static void replace_slots(lv_event_t *event){(void)event;for(unsigned i=0;i<4;i++)retired_slots[i]=lv_obj_create(lv_screen_active());}
 static int64_t preview_now;
-static bool preview_running;
-static thumbnail_manager_result_t preview_result;
-static unsigned start_calls, free_calls;
+static bool preview_ready;
+static uint32_t requested_job;
+static char requested_file[160];
+static unsigned start_calls;
 int64_t esp_timer_get_time(void){return preview_now;}
-bool thumbnail_manager_task_running(void){return preview_running;}
-thumbnail_manager_result_t thumbnail_manager_result(void){return preview_result;}
-void thumbnail_manager_set_force_refresh(bool force){assert(force);}
 bool printer_controller_is_live_state(const char *state){return !strcmp(state,"printing")||!strcmp(state,"paused");}
-static void start_preview(void){start_calls++;}
-static void free_preview(void){free_calls++;}
+static void start_preview(const char *file,uint32_t job){
+ start_calls++;requested_job=job;snprintf(requested_file,sizeof(requested_file),"%s",file);
+}
+static bool live_preview_ready(const char *file,uint32_t job){
+ return preview_ready&&job==requested_job&&!strcmp(file,requested_file);
+}
 static void cached_live_preview_checks(void){
- char selected[160]="",path[160]="old.png",dashboard_file[160]="same.gcode",printer_file[160]="other.gcode";
+  char dashboard_file[160]="same.gcode",printer_file[160]="other.gcode";
  lv_obj_t *dashboard=lv_canvas_create(lv_screen_active()),*printer=lv_canvas_create(lv_screen_active());
  uint16_t pixels[4]={0x1234,0x5678,0x9abc,0xdef0};lv_canvas_set_buffer(dashboard,pixels,2,2,LV_COLOR_FORMAT_RGB565);
  lv_obj_t *dashboard_image=lv_image_create(lv_screen_active()),*printer_image=lv_image_create(lv_screen_active()),*kept=dashboard;
- thumbnail_preview_coordinator_context_t context={.printer_state="printing",.printer_file="same.gcode",.profile_generation=1,.print_job_revision=1,.selected_print_file=selected,.selected_print_file_size=sizeof(selected),.selected_thumbnail_path=path,.dashboard_canvas_file=dashboard_file,.printer_canvas_file=printer_file,.dashboard_canvas=&dashboard,.dashboard_image=&dashboard_image,.printer_canvas=&printer,.printer_image=&printer_image,.start_delayed=start_preview,.free_thumbnail=free_preview};
- thumbnail_preview_coordinator_reset();preview_result=THUMBNAIL_MANAGER_RESULT_FAILED;preview_now=0;
+  thumbnail_preview_coordinator_context_t context={.printer_state="printing",.printer_file="same.gcode",.profile_generation=1,.print_job_revision=1,.dashboard_canvas_file=dashboard_file,.printer_canvas_file=printer_file,.dashboard_canvas=&dashboard,.dashboard_image=&dashboard_image,.printer_canvas=&printer,.printer_image=&printer_image,.request_live_preview=start_preview,.live_preview_ready=live_preview_ready};
+  thumbnail_preview_coordinator_reset();preview_ready=false;preview_now=0;
  thumbnail_preview_coordinator_update(&context);
- assert(dashboard==kept&&!printer&&!dashboard_image&&!printer_image&&!strcmp(dashboard_file,"same.gcode")&&!printer_file[0]&&pixels[0]==0x1234&&start_calls==1&&free_calls==1);
+  assert(dashboard==kept&&!printer&&!dashboard_image&&!printer_image&&!strcmp(dashboard_file,"same.gcode")&&!printer_file[0]&&pixels[0]==0x1234&&start_calls==1&&requested_job==1);
  thumbnail_preview_coordinator_update(&context);assert(start_calls==1&&dashboard==kept);
  context.printer_state="paused";preview_now=5000001;
  strcpy(printer_file,"/same.gcode");printer_image=lv_image_create(lv_screen_active());lv_obj_t *kept_printer=printer_image;
  thumbnail_preview_coordinator_update(&context);assert(start_calls==2&&dashboard==kept&&printer_image==kept_printer);
- preview_result=THUMBNAIL_MANAGER_RESULT_READY;preview_now=10000002;thumbnail_preview_coordinator_update(&context);assert(start_calls==2&&dashboard==kept);
- context.printer_file="next.gcode";thumbnail_preview_coordinator_update(&context);assert(!dashboard&&!dashboard_file[0]&&!printer_image&&!printer_file[0]&&start_calls==3&&!strcmp(selected,"next.gcode"));
- context.print_job_revision++;thumbnail_preview_coordinator_update(&context);assert(start_calls==4);
+  preview_ready=true;preview_now=10000002;thumbnail_preview_coordinator_update(&context);assert(start_calls==2&&dashboard==kept);
+  context.printer_file="next.gcode";thumbnail_preview_coordinator_update(&context);assert(!dashboard&&!dashboard_file[0]&&!printer_image&&!printer_file[0]&&start_calls==3&&!strcmp(requested_file,"next.gcode"));
+  context.print_job_revision++;thumbnail_preview_coordinator_update(&context);assert(start_calls==4&&requested_job==2);
  char long_path[256];memset(long_path,'a',sizeof(long_path));long_path[sizeof(long_path)-1]=0;
- context.printer_file=long_path;thumbnail_preview_coordinator_update(&context);assert(start_calls==4&&!strcmp(selected,"next.gcode"));
+  context.printer_file=long_path;thumbnail_preview_coordinator_update(&context);assert(start_calls==4&&!strcmp(requested_file,"next.gcode"));
  /* A changed profile invalidates the name even for identical filenames. */
  dashboard=lv_canvas_create(lv_screen_active());dashboard_file[0]=0;context.printer_file="same.gcode";context.profile_generation++;thumbnail_preview_coordinator_update(&context);assert(!dashboard&&!dashboard_file[0]&&start_calls==5);
  thumbnail_preview_coordinator_reset();

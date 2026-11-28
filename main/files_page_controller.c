@@ -428,7 +428,11 @@ static void files_load_publish(files_load_job_t *job)
         return;
     }
     ui_files_set_refresh_notice("");
-    if (file_index_matches(job)) return;
+    if (file_index_matches(job)) {
+        files_row_preview_retry_failed();
+        ui_files_retry_missing_previews();
+        return;
+    }
     const bool preserve_view = current_index_visible();
     int32_t scroll_y = preserve_view ? ui_files_list_scroll_y() : 0;
     char previous_folder[sizeof(s_folder)];

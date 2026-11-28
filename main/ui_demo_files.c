@@ -123,24 +123,23 @@ static void refresh(void) {
 static void cancel_detail(void) {
   ui_files_close_detail_popup();
 }
-static bool start(const char *filename) {
+static bool start(const char *filename, uint32_t request, uint32_t generation, uint32_t job) {
   moonraker_state_t m;
   moonraker_state_snapshot(&m);
   if (!current() || !filename || !demo_files_find(filename) || !files_send ||
-      printer_idle_reason(&m)[0])
+       generation != moonraker_config_generation() || job != m.print_job_revision ||
+       printer_idle_reason(&m)[0])
     return false;
   char command[320];
   snprintf(command, sizeof(command), "SDCARD_PRINT_FILE FILENAME=\"%s\"",
            filename);
   lv_obj_t *root=files_root;uint32_t owner=profile_owner;
   bool sent=files_send(command);
-  if(!current() || files_root!=root || profile_owner!=owner)return sent;
-  if (!sent) {
-    ui_files_print_feedback("Simulated command was not accepted.");
-    return false;
+  if (ui_files_print_complete(request, sent, false, "Simulated command was not accepted.") &&
+      current() && files_root==root && profile_owner==owner) {
+    cancel_detail();
+    ui_shell_page_action(UI_SHELL_PAGE_DASHBOARD);
   }
-  cancel_detail();
-  ui_shell_page_action(UI_SHELL_PAGE_DASHBOARD);
   return true;
 }
 static void select_file(const char *path) {

@@ -35,7 +35,7 @@ bool moonraker_live_websocket_request_endstops(uint32_t id){(void)id;requests++;
 void endstop_status_controller_reset(void){resets++;memset(&endstops,0,sizeof(endstops));}
 void endstop_status_controller_snapshot(endstop_status_snapshot_t *o){*o=endstops;}
 uint32_t endstop_status_controller_begin(uint32_t owner){endstops.waiting=true;endstops.owner_generation=owner;endstops.updated_us=now;return 0x40000001U;}
-void endstop_status_controller_failed(const char *message){endstops.waiting=false;strcpy(endstops.error,message);}
+void endstop_status_controller_failed(uint32_t id,uint32_t owner,const char *message){(void)id;(void)owner;endstops.waiting=false;strcpy(endstops.error,message);}
 static void invalidated(lv_event_t *e){(void)e;invalidations++;}
 static void flush(lv_display_t *d,const lv_area_t *a,uint8_t *p){(void)a;(void)p;lv_display_flush_ready(d);}
 static void same(lv_obj_t *l,const char *t){
@@ -63,6 +63,8 @@ int main(void){
   motion.discovered=true;motion_refresh(NULL);same(s->status,"No TMC drivers detected");quiet(d,motion_refresh);
   motion.driver_count=2;strcpy(motion.drivers[0].name,"stepper_x");strcpy(motion.drivers[1].name,"stepper_y");motion.drivers[0].status_valid=true;motion.drivers[0].run_valid=true;motion.drivers[0].run_current=0.8;
   motion_refresh(NULL);same(s->status,"No monitored fault flags reported");assert(!lv_obj_has_state(s->driver_selector,LV_STATE_DISABLED));quiet(d,motion_refresh);
+  motion.drivers[0].status_incomplete=true;motion_refresh(NULL);same(s->status,"Driver status incomplete");
+  assert(lv_color_eq(lv_obj_get_style_text_color(s->status,0),UI_WARN));quiet(d,motion_refresh);
   motion.drivers[0].warning=true;motion_refresh(NULL);same(s->status,"Driver warning reported");assert(lv_color_eq(lv_obj_get_style_text_color(s->status,0),UI_WARN));quiet(d,motion_refresh);
   motion.drivers[0].fault=true;motion_refresh(NULL);same(s->status,"Driver fault reported");assert(lv_color_eq(lv_obj_get_style_text_color(s->status,0),theme==UI_THEME_CLASSIC?UI_TEXT_ERROR:UI_DANGER_BRIGHT));quiet(d,motion_refresh);
   lv_dropdown_set_selected(s->driver_selector,1);motion_driver_snapshot_t swapped=motion.drivers[0];motion.drivers[0]=motion.drivers[1];motion.drivers[1]=swapped;motion_refresh(NULL);assert(lv_dropdown_get_selected(s->driver_selector)==0);quiet(d,motion_refresh);

@@ -229,16 +229,16 @@ static void run(void){
  lv_obj_t *popup=lv_obj_get_child(lv_layer_top(),-1);children_inside(popup);
  lv_obj_send_event(lv_obj_get_child(lv_obj_get_child(popup,-1),0),LV_EVENT_CLICKED,NULL);
  assert(lv_obj_get_child_count(lv_layer_top())==0);
- ui_printer_preview_show("printing","job.gcode","");
+ ui_printer_preview_show("printing","job.gcode");
  assert(s_preview_image && lv_obj_has_flag(s_preview_label,LV_OBJ_FLAG_HIDDEN));
  unsigned previews=preview_opens;lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+1);
- ui_printer_preview_show("printing","different/job.gcode","");
+ ui_printer_preview_show("printing","different/job.gcode");
  assert(lv_obj_has_flag(s_preview_image,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(s_preview_label,LV_OBJ_FLAG_HIDDEN));
  lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+1);
- ui_printer_preview_show("paused","./job.gcode","");
+ ui_printer_preview_show("paused","./job.gcode");
  assert(!lv_obj_has_flag(s_preview_image,LV_OBJ_FLAG_HIDDEN));
  lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+2);
- ui_printer_preview_show("ready","","idle-selection.gcode");
+ ui_printer_preview_show("ready","");
  lv_obj_send_event(s_preview_box,LV_EVENT_CLICKED,NULL);assert(preview_opens==previews+3);
  ui_printer_preview_destroy_refs();
  moonraker_capabilities_t caps={.discovered=true,.has_heated_bed=true,.has_part_fan=false};ui_printer_info_cards_refresh_live(r,&cards,.64,205,210,60,60,0,3600,NULL,true,&caps);assert(!lv_obj_has_state(l.status_panel,LV_STATE_DISABLED));assert(!strcmp(lv_label_get_text(cards.part_fan),"N/A"));
@@ -305,18 +305,36 @@ static void run(void){
 #elif defined(TEST_CONSOLE)
 #include "ui_console.c"
 const char *moonraker_config_active_profile_name(void){return "Workshop printer";}
-static void run(void){s_query[0]=0;s_follow=true;ui_console_show(send_command);lv_obj_update_layout(s_root);for(unsigned i=0;i<lv_obj_get_child_count(s_root);i++)inside(lv_obj_get_child(s_root,i),s_root);assert(lv_obj_get_child_count(s_output)==64 && lv_obj_has_flag(s_output,LV_OBJ_FLAG_SCROLLABLE));assert(strstr(lv_label_get_text(s_rows->rows[0]),"Message 63"));snapshot("console-native");strcpy(s_query,"Message 63");rebuild_output();assert(strstr(lv_label_get_text(s_rows->rows[0]),"Message 63"));ui_console_hide();assert(!s_root && !s_output);}
+static void run(void)
+{
+ s_query[0]=0;s_follow=true;
+ ui_console_show(send_command);
+ lv_obj_update_layout(s_root);
+ for(unsigned i=0;i<lv_obj_get_child_count(s_root);i++)inside(lv_obj_get_child(s_root,i),s_root);
+ assert(s_load.pending&&!lv_obj_get_child_count(s_output));
+ for(unsigned tick=0;tick<8&&s_load.pending;tick++){
+  lv_tick_inc(CONSOLE_LOAD_MS);
+  lv_timer_handler();
+ }
+ assert(!s_load.pending&&lv_obj_get_child_count(s_output)==64&&lv_obj_has_flag(s_output,LV_OBJ_FLAG_SCROLLABLE));
+ assert(strstr(lv_label_get_text(s_rows->rows[0]),"Message 63"));
+ snapshot("console-native");
+ strcpy(s_query,"Message 63");rebuild_output();
+ assert(strstr(lv_label_get_text(s_rows->rows[0]),"Message 63"));
+ ui_console_hide();assert(!s_root&&!s_output);
+}
 #elif defined(TEST_CALIBRATION)
 #include "ui_calibration_layout.c"
 static void run(void){lv_obj_t *r=page_root();ui_calibration_card_refs_t refs[4];lv_obj_t *cards[4];for(int i=0;i<4;i++)cards[i]=ui_calibration_layout_card(r,"WORKFLOW",i%2?430:20,i>1?322:126,&refs[i]);children_inside(r);assert(lv_obj_get_x(cards[1])+lv_obj_get_width(cards[1])==976);assert(lv_obj_get_y(cards[3])+lv_obj_get_height(cards[3])==424);snapshot("calibration-layout-native");lv_obj_delete(r);}
 #elif defined(TEST_BED_MESH)
 #include "ui_bed_mesh.c"
 static bool valid_mesh,profiles_only;
+static uint32_t mesh_revision;
 bool bed_mesh_controller_snapshot(bed_mesh_snapshot_t *out,float *v,size_t n,bed_mesh_profile_name_t *p,size_t c){
  memset(out,0,sizeof(*out));
  if(!valid_mesh){if(profiles_only){assert(p&&c);strcpy(p[0],"saved_plate");out->profile_count=1;out->profile_names=p;return true;}return false;}assert(n>=9);
  for(unsigned i=0;i<9;i++)v[i]=((int)i-4)*.05f;
- *out=(bed_mesh_snapshot_t){.valid=true,.rows=3,.cols=3,.mesh_max_x=200,.mesh_max_y=200,.minimum=-.2,.maximum=.2,.range=.4,.values=v};
+ *out=(bed_mesh_snapshot_t){.valid=true,.rows=3,.cols=3,.mesh_max_x=200,.mesh_max_y=200,.minimum=-.2,.maximum=.2,.range=.4,.values=v,.mesh_revision=mesh_revision};
  strcpy(out->profile_name,"Reference mesh");return true;
 }
 void ui_bed_mesh_profiles_init(lv_obj_t *owner,ui_bed_mesh_profiles_command_cb_t cb,void (*sync_mesh)(void)){(void)sync_mesh;(void)owner;(void)cb;}
@@ -393,12 +411,14 @@ static void mesh_confirm_checks(void)
  assert(!s.calibrate_confirm&&s.popup&&sends==before);
  state.live_data_ok=false;calibrate_cb(NULL);assert(!s.calibrate_confirm&&sends==before);
  state.live_data_ok=true;calibrate_cb(NULL);assert(s.calibrate_confirm);
- unsigned overlay_count=lv_obj_get_child_count(lv_layer_top());
- state.live_data_ok=false;confirm_calibrate_cb(NULL);assert(s.calibrate_confirm&&sends==before);
- assert(lv_obj_get_child_count(lv_layer_top())==overlay_count+2);
- lv_obj_delete(lv_obj_get_child(lv_layer_top(),-1));
- assert(lv_obj_get_child_count(lv_layer_top())==overlay_count);
- state.live_data_ok=true;
+  unsigned overlay_count=lv_obj_get_child_count(lv_layer_top());
+  state.live_data_ok=false;confirm_calibrate_cb(NULL);assert(s.calibrate_confirm&&sends==before);
+  assert(lv_obj_has_state(s.calibrate_start,LV_STATE_DISABLED));
+  assert(strstr(lv_label_get_text(s.calibrate_feedback),"Waiting for Klipper"));
+  assert(lv_obj_get_child_count(lv_layer_top())==overlay_count);
+  state.live_data_ok=true;
+  mesh_connection_refresh(NULL);
+  assert(!lv_obj_has_state(s.calibrate_start,LV_STATE_DISABLED));
  footer=lv_obj_get_child(s.calibrate_confirm,-1);
  lv_obj_send_event(lv_obj_get_child(footer,1),LV_EVENT_CLICKED,NULL);
  assert(!s.calibrate_confirm&&s.popup&&sends==before+1&&!strcmp(command,"BED_MESH_CALIBRATE"));
@@ -422,14 +442,18 @@ static void run(void){
  assert(memcmp(opening,s.buf,bytes));reset_cb(NULL);
  assert(!memcmp(opening,s.buf,bytes));free(opening);
  snapshot(ui_theme_is_studio()?"bed-mesh-valid-studio":"bed-mesh-valid-operator");
- renderer_bounds();
- mesh_confirm_checks();
+  renderer_bounds();
+  mesh_confirm_checks();
+  assert(calibration.pending);
+  calibrate_cb(NULL);assert(!s.calibrate_confirm);
+  ++mesh_revision;mesh_connection_refresh(NULL);
+  assert(!calibration.pending&&!calibration.expired);
  valid_mesh=false;profiles_only=true;ui_bed_mesh_refresh();
  assert(!s.mesh.valid&&s.mesh.profile_count==1&&!lv_label_get_text(s.metrics)[0]);
  const lv_image_dsc_t *cleared_image=lv_canvas_get_image(s.canvas);size_t pitch=cleared_image->header.stride/2;
  for(unsigned y=0;y<CH;y++)for(unsigned x=0;x<CW;x++)assert(s.buf[y*pitch+x]==s.buf[0]);
  profiles_only=false;ui_bed_mesh_refresh();assert(!strcmp(lv_label_get_text(s.metrics),""));
- lv_obj_delete(s.metrics);assert(!s.metrics);stats();calibrate_cb(NULL);assert(s.calibrate_confirm);
+  lv_obj_delete(s.metrics);assert(!s.metrics);stats();calibrate_cb(NULL);assert(s.calibrate_confirm);
  ui_bed_mesh_close();assert(!s.popup&&!s.buf&&!s.calibrate_confirm);
 }
 

@@ -6,8 +6,6 @@
 #include "lvgl.h"
 #include "printer_layer_resolver.h"
 
-typedef void (*dashboard_runtime_void_cb_t)(void);
-
 typedef struct {
     printer_layer_metadata_t layer_metadata;
     uint32_t layer_job_revision, layer_generation;
@@ -22,11 +20,9 @@ typedef struct {
     size_t last_print_state_size;
 
     bool preview_network_ready;
-    bool file_details_open;
-
-    dashboard_runtime_void_cb_t set_live_target;
-    dashboard_runtime_void_cb_t free_thumbnail;
-    dashboard_runtime_void_cb_t start_delayed;
+    bool (*live_preview_ready)(const char *file, uint32_t job);
+    void (*request_live_preview)(const char *file, uint32_t job);
+    void (*cancel_live_preview)(void);
 } dashboard_runtime_context_t;
 
 void dashboard_runtime_controller_tick(

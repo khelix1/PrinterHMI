@@ -808,9 +808,10 @@ void device_catalog_controller_status(
 }
 
 
-bool device_catalog_controller_get(
+bool device_catalog_controller_get_with_generation(
     size_t index,
-    device_descriptor_t *output)
+    device_descriptor_t *output,
+    uint32_t *generation)
 {
     if (!s_store || !output) {
         return false;
@@ -819,6 +820,7 @@ bool device_catalog_controller_get(
     bool found = false;
     portENTER_CRITICAL(&s_lock);
 
+    if (generation) *generation = s_store->status.generation;
     if (index < s_store->status.stored_count) {
         *output = s_store->devices[index];
         found = true;
@@ -828,6 +830,10 @@ bool device_catalog_controller_get(
     return found;
 }
 
+bool device_catalog_controller_get(size_t index, device_descriptor_t *output)
+{
+    return device_catalog_controller_get_with_generation(index, output, NULL);
+}
 
 const char *device_catalog_kind_label(
     device_kind_t kind)

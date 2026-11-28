@@ -11,6 +11,8 @@
 #include "freertos/task.h"
 #include "moonraker.h"
 #include "moonraker_config_controller.h"
+#include "moonraker_file_metadata.h"
+#include "printer_files.h"
 #include "thumbnail_manager.h"
 #include "thumbnail_render.h"
 #include "ui_theme.h"
@@ -18,7 +20,6 @@
 
 #define FULLSCREEN_WIDTH 900
 #define FULLSCREEN_HEIGHT 520
-#define FULLSCREEN_METADATA_SIZE 8192
 
 static lv_obj_t *s_preview_lightbox = NULL;
 static lv_obj_t *s_preview_image;
@@ -28,18 +29,13 @@ static uint16_t *s_fallback_pixels;
 static lv_image_dsc_t s_fallback_image;
 static lv_image_dsc_t s_fullscreen_image;
 static uint32_t s_request_id;
-static QueueHandle_t s_preview_queue;
-static bool s_preview_worker_started;
 static bool s_preview_retiring;
+static void fullscreen_cancel_request(void);
 
-typedef struct {
-    char file[160];
-    char host[MOONRAKER_CONFIG_HOST_LENGTH];
-    char api_key[MOONRAKER_CONFIG_API_KEY_LENGTH];
-    int port;
-    uint32_t request_id;
-    uint32_t profile_generation;
-} fullscreen_job_t;
+static uint32_t fullscreen_request_id(void)
+{
+    return __atomic_load_n(&s_request_id, __ATOMIC_RELAXED);
+}
 
 /* Retire the old owner before LVGL deletion can open a replacement. */
 static void preview_lightbox_retire(void)
@@ -49,7 +45,7 @@ static void preview_lightbox_retire(void)
     uint16_t *fallback = s_fallback_pixels, *fullscreen = s_fullscreen_pixels;
     s_preview_lightbox = s_preview_image = s_preview_hint = NULL;
     s_fallback_pixels = s_fullscreen_pixels = NULL;
-    ++s_request_id;
+    fullscreen_cancel_request();
     if (image) lv_image_set_src(image, NULL);
     lv_image_cache_drop(&s_fallback_image);
     lv_image_cache_drop(&s_fullscreen_image);
@@ -70,7 +66,10 @@ static void preview_lightbox_delete_cb(lv_event_t *event)
 static void preview_field_delete_cb(lv_event_t *event)
 {
     lv_obj_t *target = lv_event_get_target_obj(event);
-    if (target == s_preview_image) {s_preview_image = NULL; ++s_request_id;}
+    if (target == s_preview_image) {
+        s_preview_image = NULL;
+        fullscreen_cancel_request();
+    }
     if (target == s_preview_hint) s_preview_hint = NULL;
 }
 
@@ -103,7 +102,7 @@ static bool preview_lightbox_show_image(const lv_image_dsc_t *image)
     if (header.w == 0 || header.h == 0) return false;
 
     /* Snapshot before closing: image may be this overlay's owned descriptor. */
-    uint32_t request = s_request_id;
+    uint32_t request = fullscreen_request_id();
     lv_obj_t *owner = s_preview_lightbox;
     int width = (int)header.w, height = (int)header.h;
     if ((size_t)width * height > THUMBNAIL_PREVIEW_WIDTH * THUMBNAIL_PREVIEW_HEIGHT) {
@@ -121,11 +120,11 @@ static bool preview_lightbox_show_image(const lv_image_dsc_t *image)
     if (pixels && !thumbnail_render_to_rgb565_fit(image, pixels, width, height)) {
         heap_caps_free(pixels); pixels = NULL;
     }
-    if (owner != s_preview_lightbox || request != s_request_id) {
+    if (owner != s_preview_lightbox || request != fullscreen_request_id()) {
         heap_caps_free(pixels); return false;
     }
     ui_preview_lightbox_close();
-    if (s_preview_lightbox || s_request_id != request + (owner ? 1U : 0U)) {
+    if (s_preview_lightbox || fullscreen_request_id() != request + (owner ? 1U : 0U)) {
         heap_caps_free(pixels); return false;
     }
 
@@ -139,7 +138,7 @@ static bool preview_lightbox_show_image(const lv_image_dsc_t *image)
     if (!s_preview_lightbox) {
         heap_caps_free(pixels); return false;
     }
-    ++s_request_id;
+    __atomic_add_fetch(&s_request_id, 1, __ATOMIC_RELAXED);
 
     lv_obj_set_size(s_preview_lightbox, 1024, 600);
     lv_obj_set_pos(s_preview_lightbox, 0, 0);
@@ -222,11 +221,68 @@ static bool preview_lightbox_show_image_object(lv_obj_t *image_object)
     return preview_lightbox_show_image(source);
 }
 
+/* Fullscreen upgrade transport. The overlay above can also be used locally. */
+typedef struct {
+    char file[PRINTER_FILES_MAX_PATH];
+    char host[MOONRAKER_CONFIG_HOST_LENGTH];
+    char api_key[MOONRAKER_CONFIG_API_KEY_LENGTH];
+    int port;
+    uint32_t request_id;
+    uint32_t profile_generation;
+    uint16_t *pixels;
+} fullscreen_job_t;
+
+static QueueHandle_t s_preview_queue;
+static bool s_preview_worker_started;
+static lv_timer_t *s_result_timer;
+static uint32_t s_result_profile;
+static portMUX_TYPE s_result_lock = portMUX_INITIALIZER_UNLOCKED;
+static fullscreen_job_t *s_result;
+
+static void fullscreen_clear_api_key(fullscreen_job_t *job)
+{
+    volatile char *key = job->api_key;
+    for (size_t i = 0; i < sizeof(job->api_key); ++i) key[i] = 0;
+}
+
+static void fullscreen_free_job(fullscreen_job_t *job)
+{
+    if (!job) return;
+    fullscreen_clear_api_key(job);
+    heap_caps_free(job->pixels);
+    heap_caps_free(job);
+}
+
+static void fullscreen_stop_timer(void)
+{
+    if (s_result_timer) lv_timer_delete(s_result_timer);
+    s_result_timer = NULL;
+}
+
+static void fullscreen_cancel_request(void)
+{
+    fullscreen_stop_timer();
+    taskENTER_CRITICAL(&s_result_lock);
+    __atomic_add_fetch(&s_request_id, 1, __ATOMIC_RELAXED);
+    fullscreen_job_t *result = s_result;
+    s_result = NULL;
+    taskEXIT_CRITICAL(&s_result_lock);
+    fullscreen_free_job(result);
+
+    fullscreen_job_t *queued = NULL;
+    if (s_preview_queue && xQueueReceive(s_preview_queue, &queued, 0) == pdTRUE)
+        fullscreen_free_job(queued);
+}
+
+static bool fullscreen_request_current(const fullscreen_job_t *job)
+{
+    return job->request_id == fullscreen_request_id() &&
+           job->profile_generation == moonraker_config_generation();
+}
+
 static bool fullscreen_job_is_current(const fullscreen_job_t *job)
 {
-    return s_preview_lightbox && s_preview_image &&
-           job->request_id == s_request_id &&
-           job->profile_generation == moonraker_config_generation();
+    return s_preview_lightbox && s_preview_image && fullscreen_request_current(job);
 }
 
 /* Transfer only into the current overlay; each LVGL update may retire it. */
@@ -263,119 +319,115 @@ static bool fullscreen_publish(const fullscreen_job_t *job, uint16_t **pixels)
     return true;
 }
 
-static void fullscreen_clear_api_key(fullscreen_job_t *job)
+static void fullscreen_set_final_hint(void)
 {
-    volatile char *key = job->api_key;
-    for (size_t i = 0; i < sizeof(job->api_key); ++i) key[i] = 0;
+    if (s_preview_hint) {
+        lv_label_set_text(s_preview_hint, s_fullscreen_pixels ? "TAP ANYWHERE TO CLOSE" :
+            s_fallback_pixels ? "SHOWING ORIGINAL PREVIEW - TAP TO CLOSE" :
+                                "PREVIEW UNAVAILABLE - TAP TO CLOSE");
+    }
+}
+
+static void fullscreen_poll(lv_timer_t *timer)
+{
+    if (timer != s_result_timer) return;
+    if (s_result_profile != moonraker_config_generation()) {
+        fullscreen_cancel_request();
+        fullscreen_set_final_hint();
+        return;
+    }
+    taskENTER_CRITICAL(&s_result_lock);
+    fullscreen_job_t *job = s_result;
+    s_result = NULL;
+    taskEXIT_CRITICAL(&s_result_lock);
+    if (!job) return;
+
+    fullscreen_stop_timer();
+    if (fullscreen_job_is_current(job)) {
+        fullscreen_publish(job, &job->pixels);
+        if (fullscreen_job_is_current(job)) fullscreen_set_final_hint();
+    }
+    fullscreen_free_job(job);
+}
+
+static bool fullscreen_render(const fullscreen_job_t *job, const uint8_t *png,
+                              size_t size, uint16_t *pixels)
+{
+#if LV_USE_LODEPNG
+    if (thumbnail_render_is_png(png, size))
+        return thumbnail_render_png_rgb565_fit(png, size, pixels,
+                                               FULLSCREEN_WIDTH, FULLSCREEN_HEIGHT);
+#endif
+    /* Compatibility path for LVGL decoders other than the standalone PNG decoder. */
+    if (!bsp_display_lock(2500)) return false;
+    lv_image_dsc_t raw = {
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RAW},
+        .data = png,
+        .data_size = size,
+    };
+    bool rendered = fullscreen_request_current(job) &&
+        thumbnail_render_to_rgb565_fit(&raw, pixels, FULLSCREEN_WIDTH, FULLSCREEN_HEIGHT);
+    bsp_display_unlock();
+    return rendered;
+}
+
+static void fullscreen_load(fullscreen_job_t *job)
+{
+    for (unsigned attempt = 0; attempt < 3 && fullscreen_request_current(job); ++attempt) {
+        char *metadata = heap_caps_calloc(1, MOONRAKER_METADATA_CAPACITY,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        char encoded_file[PRINTER_FILES_MAX_PATH * 3];
+        char thumbnail_path[256] = "";
+        int http_code = 0;
+        esp_err_t error = ESP_FAIL;
+        thumbnail_manager_url_encode(job->file, encoded_file, sizeof(encoded_file));
+        bool found = metadata && fullscreen_request_current(job) &&
+            moonraker_fetch_file_metadata(job->host, job->port, job->api_key, encoded_file,
+                metadata, MOONRAKER_METADATA_CAPACITY, &http_code, &error) &&
+            fullscreen_request_current(job) &&
+            moonraker_find_thumbnail_path(metadata, job->file, thumbnail_path, sizeof(thumbnail_path));
+        heap_caps_free(metadata);
+
+        uint8_t *png = NULL;
+        size_t png_size = 0;
+        bool downloaded = false;
+        if (found && fullscreen_request_current(job)) {
+            char encoded_thumbnail[sizeof(thumbnail_path) * 3];
+            thumbnail_manager_url_encode(thumbnail_path, encoded_thumbnail, sizeof(encoded_thumbnail));
+            downloaded = moonraker_fetch_thumbnail_encoded_with_api_key(
+                job->host, job->port, job->api_key, encoded_thumbnail, &png, &png_size);
+        }
+        uint16_t *pixels = downloaded && fullscreen_request_current(job)
+            ? heap_caps_malloc(FULLSCREEN_WIDTH * FULLSCREEN_HEIGHT * sizeof(uint16_t),
+                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+        bool rendered = pixels && fullscreen_render(job, png, png_size, pixels);
+        heap_caps_free(png);
+        if (rendered && fullscreen_request_current(job)) {
+            job->pixels = pixels;
+            return;
+        }
+        heap_caps_free(pixels);
+        if (http_code == 401 || http_code == 403) return;
+        if (attempt + 1 < 3 && fullscreen_request_current(job))
+            vTaskDelay(pdMS_TO_TICKS(500));
+    }
 }
 
 static void fullscreen_preview_worker(void *arg)
 {
     (void)arg;
-    fullscreen_job_t job;
     while (true) {
+        fullscreen_job_t *job = NULL;
         if (xQueueReceive(s_preview_queue, &job, portMAX_DELAY) != pdTRUE) continue;
-        if (!bsp_display_lock(1000)) {fullscreen_clear_api_key(&job); continue;}
-        bool current = fullscreen_job_is_current(&job);
-        bsp_display_unlock();
-        if (!current) {fullscreen_clear_api_key(&job); continue;}
-
-        for (unsigned attempt = 0; attempt < 3; ++attempt) {
-            char *metadata = heap_caps_calloc(1, FULLSCREEN_METADATA_SIZE,
-                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            char encoded_file[512];
-            char thumbnail_path[256] = "";
-            uint8_t *png = NULL;
-            size_t png_size = 0;
-            int http_code = 0;
-            esp_err_t error = ESP_FAIL;
-            thumbnail_manager_url_encode(job.file, encoded_file, sizeof(encoded_file));
-            bool fetched = metadata && moonraker_fetch_file_metadata(
-                job.host, job.port, job.api_key, encoded_file,
-                metadata, FULLSCREEN_METADATA_SIZE, &http_code, &error) &&
-                moonraker_find_thumbnail_path(metadata, job.file, thumbnail_path, sizeof(thumbnail_path));
-            heap_caps_free(metadata);
-            /* Metadata HTTP can outlive a closed overlay or printer switch.
-             * Check under the display lock before another network request. */
-            if (!bsp_display_lock(1000)) break;
-            current = fullscreen_job_is_current(&job);
-            bsp_display_unlock();
-            if (!current) break;
-            if (fetched) {
-                char encoded_thumbnail[768];
-                thumbnail_manager_url_encode(thumbnail_path, encoded_thumbnail, sizeof(encoded_thumbnail));
-                fetched = moonraker_fetch_thumbnail_encoded_with_api_key(
-                    job.host, job.port, job.api_key, encoded_thumbnail, &png, &png_size);
-            }
-
-            /* A close during the download should not trigger a large decode. */
-            if (fetched) {
-                if (!bsp_display_lock(1000)) {
-                    heap_caps_free(png);
-                    break;
-                }
-                current = fullscreen_job_is_current(&job);
-                bsp_display_unlock();
-                if (!current) {
-                    heap_caps_free(png);
-                    break;
-                }
-            }
-
-            /* Only the open lightbox gets a full-size canvas. List/cache slots
-             * retain their small sources; never fall back to internal RAM here. */
-            uint16_t *pixels = fetched ? heap_caps_malloc(
-                FULLSCREEN_WIDTH * FULLSCREEN_HEIGHT * sizeof(uint16_t),
-                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
-            bool rendered = false;
-            bool use_legacy_decoder = pixels != NULL;
-#if LV_USE_LODEPNG
-            if (pixels && thumbnail_render_is_png(png, png_size)) {
-                use_legacy_decoder = false;
-                rendered = thumbnail_render_png_rgb565_fit(png, png_size, pixels,
-                    FULLSCREEN_WIDTH, FULLSCREEN_HEIGHT);
-            }
-#endif
-            if (bsp_display_lock(2500)) {
-                current = fullscreen_job_is_current(&job);
-                if (current && use_legacy_decoder) {
-                    lv_image_dsc_t raw_png;
-                    memset(&raw_png, 0, sizeof(raw_png));
-    #if defined(LV_IMAGE_HEADER_MAGIC)
-                    raw_png.header.magic = LV_IMAGE_HEADER_MAGIC;
-    #endif
-                    raw_png.header.cf = LV_COLOR_FORMAT_RAW;
-                    raw_png.data = png;
-                    raw_png.data_size = png_size;
-                    rendered = thumbnail_render_to_rgb565_fit(
-                        &raw_png, pixels, FULLSCREEN_WIDTH, FULLSCREEN_HEIGHT);
-                }
-                current = fullscreen_job_is_current(&job);
-                if (!current) rendered = false;
-                if (rendered) rendered = fullscreen_publish(&job, &pixels);
-                current = fullscreen_job_is_current(&job);
-                if (current && s_preview_hint) {
-                    lv_label_set_text(s_preview_hint, rendered ? "TAP ANYWHERE TO CLOSE" :
-                        attempt + 1 < 3 ? "RETRYING HIGH-RES PREVIEW - TAP TO CLOSE" :
-                        s_fallback_pixels ? "SHOWING ORIGINAL PREVIEW - TAP TO CLOSE" :
-                                            "PREVIEW UNAVAILABLE - TAP TO CLOSE");
-                }
-                bsp_display_unlock();
-            } else {
-                rendered = false;
-            }
-            heap_caps_free(pixels);
-            heap_caps_free(png);
-            if (rendered || !current) break;
-            if (attempt + 1 < 3) {
-                vTaskDelay(pdMS_TO_TICKS(500));
-                if (!bsp_display_lock(1000)) break;
-                current = fullscreen_job_is_current(&job);
-                bsp_display_unlock();
-                if (!current) break;
-            }
+        fullscreen_load(job);
+        fullscreen_clear_api_key(job);
+        taskENTER_CRITICAL(&s_result_lock);
+        if (fullscreen_request_current(job)) {
+            s_result = job;
+            job = NULL;
         }
-        fullscreen_clear_api_key(&job);
+        taskEXIT_CRITICAL(&s_result_lock);
+        fullscreen_free_job(job);
     }
 }
 
@@ -387,7 +439,7 @@ void ui_preview_lightbox_show_file_object(lv_obj_t *image_object, const char *fi
     if (valid_file) snprintf(job.file, sizeof(job.file), "%s", file);
     if (!preview_lightbox_show_image_object(image_object) || !valid_file) return;
 
-    job.request_id = s_request_id;
+    job.request_id = fullscreen_request_id();
     job.profile_generation = moonraker_config_generation();
     const char *host = moonraker_config_host();
     snprintf(job.host, sizeof(job.host), "%s", host ? host : "");
@@ -397,15 +449,25 @@ void ui_preview_lightbox_show_file_object(lv_obj_t *image_object, const char *fi
     job.port = moonraker_config_port();
     if (!fullscreen_job_is_current(&job) || !job.host[0] || job.port < 1 || job.port > 65535) goto finished;
 
-    if (!s_preview_queue) s_preview_queue = xQueueCreate(1, sizeof(fullscreen_job_t));
+    if (!s_preview_queue) s_preview_queue = xQueueCreate(1, sizeof(fullscreen_job_t *));
     if (!s_preview_queue || !fullscreen_job_is_current(&job)) goto finished;
     if (!s_preview_worker_started) {
         s_preview_worker_started = xTaskCreatePinnedToCore(
             fullscreen_preview_worker, "preview_full", 8192, NULL, 3, NULL, 0) == pdPASS;
     }
     if (!s_preview_worker_started || !fullscreen_job_is_current(&job)) goto finished;
+
+    fullscreen_job_t *queued = heap_caps_malloc(sizeof(*queued), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!queued) goto finished;
+    *queued = job;
+    s_result_profile = job.profile_generation;
+    s_result_timer = lv_timer_create(fullscreen_poll, 50, NULL);
+    if (!s_result_timer || xQueueSend(s_preview_queue, &queued, 0) != pdTRUE) {
+        fullscreen_stop_timer();
+        fullscreen_free_job(queued);
+        goto finished;
+    }
     if (s_preview_hint) lv_label_set_text(s_preview_hint, "LOADING HIGH-RES PREVIEW - TAP TO CLOSE");
-    if (fullscreen_job_is_current(&job)) xQueueOverwrite(s_preview_queue, &job);
 finished:
     fullscreen_clear_api_key(&job);
 }

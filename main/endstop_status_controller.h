@@ -6,6 +6,7 @@ struct cJSON;
 #define ENDSTOP_STATUS_MAX 12
 #define ENDSTOP_STATUS_NAME_MAX 40
 #define ENDSTOP_REQUEST_FIRST 0x40000000U
+#define ENDSTOP_QUERY_TIMEOUT_US 5000000LL
 
 typedef struct {
     bool waiting, valid, truncated;
@@ -17,6 +18,7 @@ typedef struct {
 } endstop_status_snapshot_t;
 void endstop_status_controller_reset(void);
 uint32_t endstop_status_controller_begin(uint32_t owner_generation);
-void endstop_status_controller_failed(const char *message);
+void endstop_status_controller_failed(uint32_t id, uint32_t owner_generation,
+                                      const char *message);
 bool endstop_status_controller_merge(const struct cJSON *root, uint32_t owner_generation);
 void endstop_status_controller_snapshot(endstop_status_snapshot_t *out);

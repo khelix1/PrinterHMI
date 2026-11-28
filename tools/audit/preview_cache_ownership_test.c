@@ -71,14 +71,15 @@ static size_t test_png_size;
 static char downloaded[768];
 static const char *metadata_reply;
 static const char *expected_metadata_file="file.gcode";
+static const char *expected_api_key="key";
 void thumbnail_manager_url_encode(const char *in,char *out,size_t size){assert(strlen(in)<size);snprintf(out,size,"%s",in);}
 bool moonraker_fetch_file_metadata(const char *host,int port,const char *key,const char *file,char *out,size_t size,int *code,esp_err_t *error){
- assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(key,"key")&&!strcmp(file,expected_metadata_file));metadata_requests++;
+  assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(key,expected_api_key)&&!strcmp(file,expected_metadata_file));metadata_requests++;
  *code=metadata_fail?500:200;*error=metadata_fail?ESP_FAIL:ESP_OK;
  snprintf(out,size,"%s",metadata_reply);if(bump_profile_in_fetch){bump_profile_in_fetch=false;profile_generation++;}return !metadata_fail;
 }
-bool moonraker_fetch_thumbnail_encoded_with_api_key(const char *host,int port,const char *key,const char *path,uint8_t **out,size_t *size){(void)key;
- assert(!strcmp(host,"printer.local")&&port==7125);thumbnail_requests++;snprintf(downloaded,sizeof(downloaded),"%s",path);
+bool moonraker_fetch_thumbnail_encoded_with_api_key(const char *host,int port,const char *key,const char *path,uint8_t **out,size_t *size){
+  assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(key,expected_api_key));thumbnail_requests++;snprintf(downloaded,sizeof(downloaded),"%s",path);
  if(download_fail)return false;
  *size=test_png?test_png_size:4;*out=heap_caps_malloc(*size,MALLOC_CAP_SPIRAM);
  if(test_png)memcpy(*out,test_png,*size);else memset(*out,0,*size);return true;
@@ -121,16 +122,29 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void){return (void *)1;}
 int xTaskCreatePinnedToCore(void (*fn)(void*),const char *name,unsigned stack,void *arg,unsigned priority,void *task,int core){(void)name;(void)stack;(void)arg;(void)priority;(void)task;(void)core;assert(fn==preview_worker);return pdPASS;}
 static void drain_worker(void){run_worker=true;if(!setjmp(worker_end))preview_worker(NULL);run_worker=false;}
 static int delivered;static lv_obj_t *consumer;
-static void ready(const char *file,const lv_image_dsc_t *image){assert(display_locked && !strcmp(file,expected_metadata_file));delivered++;lv_image_set_src(consumer,image);}
+static void ready(const char *file,const lv_image_dsc_t *image){
+ assert(display_locked && (expected_metadata_file ? !strcmp(file,expected_metadata_file) : !strncmp(file,"job",3)));
+ delivered++;lv_image_set_src(consumer,image);
+}
+static void draw_previews(void)
+{
+ assert(!display_locked && s_publish_timer);
+ display_locked=1;
+ publish_previews(s_publish_timer);
+ display_locked=0;
+}
 static void run(void){
- source_checks();
- s_slots=heap_caps_calloc(ROW_PREVIEW_SLOT_COUNT,sizeof(*s_slots),MALLOC_CAP_SPIRAM);s_lock=(void*)1;s_generation=1;s_profile_generation=profile_generation;s_slots[0].generation=1;strcpy(s_slots[0].file,"file.gcode");s_slots[0].state=ROW_PREVIEW_LOADING;s_ready_cb=ready;consumer=lv_image_create(lv_screen_active());
- row_preview_job_t job={.slot=0,.generation=1};uint16_t *pixels=heap_caps_malloc(96*96*2,MALLOC_CAP_SPIRAM);pixels[0]=0x1234;uint16_t *expected=pixels;publish_preview_result(&job,"file.gcode",&pixels,true,96,55);assert(!pixels && s_slots[0].pixels==expected && delivered==1 && !display_locked);
- size_t stable_bytes=owned_bytes;lv_image_header_t header;assert(lv_image_decoder_get_info(&s_slots[0].image,&header)==LV_RESULT_OK);assert(header.w==96 && header.h==55 && header.stride==192 && s_slots[0].image.data_size==96*55*2);
- pixels=heap_caps_malloc(96*96*2,MALLOC_CAP_SPIRAM);pixels[0]=0x5678;s_slots[0].state=ROW_PREVIEW_LOADING;publish_preview_result(&job,"file.gcode",&pixels,true,55,96);assert(!pixels && owned_bytes==stable_bytes && delivered==2 && *(const uint16_t*)s_slots[0].image.data==0x5678);
- assert(lv_image_decoder_get_info(&s_slots[0].image,&header)==LV_RESULT_OK && header.w==55 && header.h==96 && header.stride==110);
- s_generation=2;pixels=heap_caps_malloc(96*96*2,MALLOC_CAP_SPIRAM);expected=pixels;publish_preview_result(&job,"file.gcode",&pixels,true,96,55);assert(pixels==expected && delivered==2);heap_caps_free(pixels);pixels=NULL;
- s_generation=1;s_slots[0].state=ROW_PREVIEW_LOADING;publish_preview_result(&job,"file.gcode",&pixels,false,0,0);assert(s_slots[0].state==ROW_PREVIEW_FAILED && delivered==2 && owned_bytes==stable_bytes);
+  source_checks();
+  s_slots=heap_caps_calloc(ROW_PREVIEW_SLOT_COUNT,sizeof(*s_slots),MALLOC_CAP_SPIRAM);s_lock=(void*)1;s_generation=1;s_profile_generation=profile_generation;s_slots[0].generation=1;strcpy(s_slots[0].file,"file.gcode");s_slots[0].state=ROW_PREVIEW_LOADING;s_ready_cb=ready;consumer=lv_image_create(lv_screen_active());
+  s_publish_timer=lv_timer_create(publish_previews,50,NULL);assert(s_publish_timer);
+  row_preview_job_t job={.slot=0,.generation=1};
+  uint16_t *pixels=heap_caps_malloc(96*96*2,MALLOC_CAP_SPIRAM);pixels[0]=0x1234;uint16_t *expected=pixels;
+  stage_preview_result(&job,"file.gcode",&pixels,true,96,55);
+  assert(!pixels&&s_slots[0].pixels==expected&&!delivered&&!s_slots[0].image.data);
+  draw_previews();
+  lv_image_header_t header;
+  assert(delivered==1&&lv_image_decoder_get_info(&s_slots[0].image,&header)==LV_RESULT_OK);
+  assert(header.w==96&&header.h==55&&header.stride==192&&s_slots[0].image.data_size==96*55*2);
  /* Unchanged decoded images must survive a new list generation with no queue,
   * HTTP or new pixel allocation. Changed revisions must not reuse them. */
  printer_file_entry_t entry={.path="file.gcode",.size=100,.modified=200};
@@ -144,29 +158,39 @@ static void run(void){
  entry.modified++;uint64_t next_revision=files_preview_key(s_host,s_port,0,0,entry.path,(files_preview_revision_t){entry.size,entry.modified});
  uint16_t rgb[96*55];for(unsigned i=0;i<96*55;i++)rgb[i]=0x4567;
  assert(files_row_rgb_store(next_revision,rgb,96,55));
- bsp_display_lock(0);files_row_preview_begin("printer.local",7125,"key",true,&entry,1,ready);assert(s_slots[0].state==ROW_PREVIEW_IDLE);files_row_preview_request(entry.path);bsp_display_unlock();assert(queued_count==1);
- delivered_before=delivered;drain_worker();assert(delivered==delivered_before+1&&metadata_requests==reads_before&&*(const uint16_t *)s_slots[0].image.data==0x4567);
+  bsp_display_lock(0);lv_image_set_src(consumer,NULL);files_row_preview_begin("printer.local",7125,"key",true,&entry,1,ready);
+  assert(s_slots[0].state==ROW_PREVIEW_IDLE&&!s_slots[0].pixels);
+  files_row_preview_request(entry.path);bsp_display_unlock();assert(queued_count==1);
+  delivered_before=delivered;drain_worker();
+  assert(delivered==delivered_before&&s_slots[0].state==ROW_PREVIEW_RENDERED);
+  draw_previews();
+  assert(delivered==delivered_before+1&&metadata_requests==reads_before&&*(const uint16_t *)s_slots[0].image.data==0x4567);
  /* A real PNG miss decodes off-lock, keeps its aspect ratio and pixel
-  * channels, and takes the display mutex only for successful publication. */
+   * channels, and stages without taking the display mutex. */
  const unsigned char rgba[]={255,0,0,255,0,0,255,255};
  assert(!lodepng_encode32(&test_png,&test_png_size,rgba,2,1));
  entry.modified++;
- bsp_display_lock(0);files_row_preview_begin("printer.local",7125,"key",false,&entry,1,ready);files_row_preview_request(entry.path);bsp_display_unlock();
- unsigned locks=display_lock_calls;delivered_before=delivered;drain_worker();
- assert(delivered==delivered_before+1&&display_lock_calls==locks+1);
+  bsp_display_lock(0);lv_image_set_src(consumer,NULL);files_row_preview_begin("printer.local",7125,"key",false,&entry,1,ready);files_row_preview_request(entry.path);bsp_display_unlock();
+  unsigned locks=display_lock_calls;delivered_before=delivered;drain_worker();
+  assert(delivered==delivered_before&&display_lock_calls==locks);
+  draw_previews();assert(delivered==delivered_before+1);
  assert(s_slots[0].image.header.w==96&&s_slots[0].image.header.h==48);
  assert(s_slots[0].pixels[0]==0xf800&&s_slots[0].pixels[95]==0x001f);
  /* The same browser session can close with work pending. A late result
   * must never publish, and reopening should reuse completed rows. */
  printer_file_entry_t set[]={entry,{.path="queued.gcode",.modified=42,.size=100}};
  bsp_display_lock(0);files_row_preview_begin("printer.local",7125,"key",false,set,2,ready);
- files_row_preview_request(set[1].path);assert(queued_count==1);
- row_preview_job_t late=queued[0];s_slots[late.slot].state=ROW_PREVIEW_LOADING;
- files_row_preview_suspend();files_row_preview_request(set[1].path);
- bsp_display_unlock();assert(!queued_count&&!s_ready_cb);
+  files_row_preview_request(set[1].path);assert(queued_count==1);
+  row_preview_job_t late=queued[0];s_slots[late.slot].state=ROW_PREVIEW_LOADING;
+  uint16_t *staged=heap_caps_malloc(2,MALLOC_CAP_SPIRAM);
+  stage_preview_result(&late,set[1].path,&staged,true,1,1);
+  assert(!staged&&s_slots[late.slot].state==ROW_PREVIEW_RENDERED);
+  size_t before_close=owned_bytes;
+  files_row_preview_suspend();files_row_preview_request(set[1].path);
+  bsp_display_unlock();assert(!queued_count&&!s_ready_cb&&!s_publish_timer&&owned_bytes==before_close-2);
  locks=display_lock_calls;delivered_before=delivered;
  uint16_t *late_pixels=heap_caps_malloc(2,MALLOC_CAP_SPIRAM);
- publish_preview_result(&late,set[1].path,&late_pixels,true,1,1);
+  stage_preview_result(&late,set[1].path,&late_pixels,true,1,1);
  assert(late_pixels&&delivered==delivered_before&&display_lock_calls==locks);
  heap_caps_free(late_pixels);
  bsp_display_lock(0);files_row_preview_begin("printer.local",7125,"key",false,set,2,ready);
@@ -175,9 +199,12 @@ static void run(void){
  /* Truncated PNG with a recognizable signature must not fall back to
   * display-thread decoding and must not publish. */
  test_png_size=16;entry.modified++;
- bsp_display_lock(0);files_row_preview_begin("printer.local",7125,"key",false,&entry,1,ready);files_row_preview_request(entry.path);bsp_display_unlock();
+  bsp_display_lock(0);lv_image_set_src(consumer,NULL);files_row_preview_begin("printer.local",7125,"key",false,&entry,1,ready);files_row_preview_request(entry.path);bsp_display_unlock();
  locks=display_lock_calls;delivered_before=delivered;drain_worker();
- assert(delivered==delivered_before&&display_lock_calls==locks&&s_slots[0].state==ROW_PREVIEW_FAILED);
+  assert(delivered==delivered_before&&display_lock_calls==locks&&s_slots[0].state==ROW_PREVIEW_FAILED);
+  files_row_preview_request(entry.path);assert(!queued_count);
+  files_row_preview_retry_failed();files_row_preview_request(entry.path);assert(queued_count==1);
+  drain_worker();draw_previews();assert(delivered==delivered_before&&s_slots[0].state==ROW_PREVIEW_FAILED);
  lv_free(test_png);test_png=NULL;
  unsigned char wide_rgba[2049*4]={0};
  assert(!lodepng_encode32(&test_png,&test_png_size,wide_rgba,2049,1));
@@ -203,14 +230,17 @@ static void run(void){
  bsp_display_lock(0);files_row_preview_begin("printer.local",7125,"key",true,&entry,1,ready);files_row_preview_request(entry.path);bsp_display_unlock();
  assert(!s_slots[0].revision&&queued_count==1);
  assert(!lodepng_encode32(&test_png,&test_png_size,rgba,2,1));
- delivered_before=delivered;drain_worker();
+  delivered_before=delivered;drain_worker();draw_previews();
  assert(delivered==delivered_before+1&&s_slots[0].state==ROW_PREVIEW_READY);
- lv_free(test_png);test_png=NULL;
+  lv_free(test_png);test_png=NULL;
  active=0;scope=0;profile_generation++;
  /* A profile change during metadata must prevent the PNG request. */
- entry.modified+=100;bsp_display_lock(0);files_row_preview_begin("printer.local",7125,"key",true,&entry,1,ready);files_row_preview_request(entry.path);bsp_display_unlock();
+  char long_key[MOONRAKER_CONFIG_API_KEY_LENGTH];memset(long_key,'k',sizeof(long_key)-1);long_key[sizeof(long_key)-1]='\0';
+  expected_api_key=long_key;
+  entry.modified+=100;bsp_display_lock(0);lv_image_set_src(consumer,NULL);files_row_preview_begin("printer.local",7125,long_key,true,&entry,1,ready);files_row_preview_request(entry.path);bsp_display_unlock();
  size_t stable_allocated=owned_bytes;delivered_before=delivered;bump_profile_in_fetch=true;unsigned images_before=thumbnail_requests;drain_worker();
- assert(delivered==delivered_before&&owned_bytes==stable_allocated&&thumbnail_requests==images_before);
+  assert(delivered==delivered_before&&owned_bytes==stable_allocated&&thumbnail_requests==images_before);
+  draw_previews();assert(!s_publish_timer);
  /* Queueing the entire catalogue cannot strand later rows. */
  printer_file_entry_t *catalog=calloc(64,sizeof(*catalog));assert(catalog);
  for(unsigned i=0;i<64;i++){snprintf(catalog[i].path,sizeof(catalog[i].path),"job%u.gcode",i);catalog[i].size=100+i;catalog[i].modified=500+i;}
@@ -218,15 +248,36 @@ static void run(void){
  fail_send=true;uint64_t revision=s_slots[0].revision;
  files_row_preview_request(catalog[0].path);
  assert(!queued_count&&s_slots[0].state==ROW_PREVIEW_IDLE&&s_slots[0].revision==revision);
- fail_send=false;
- for(unsigned i=0;i<64;i++)files_row_preview_request(catalog[i].path);
- bsp_display_unlock();assert(queued_count==64);free(catalog);
- puts("PASS: decoded RAM reuse without allocations/HTTP/queue, file revision invalidation, actual RGB-hit worker, credential/profile fences and all 64 requests queued");
- lv_obj_delete(consumer);lv_image_cache_drop(&s_slots[0].image);heap_caps_free(s_slots[0].pixels);heap_caps_free(s_slots);s_slots=NULL;assert(!owned_bytes);
- puts("PASS: off-lock PNG decode, invalid/oversized PNG, close/reopen, and display-first buffer ownership");
+  fail_send=false;
+  for(unsigned i=0;i<64;i++)files_row_preview_request(catalog[i].path);
+  bsp_display_unlock();assert(queued_count==64);
+  /* A busy display can accumulate completed renders, but a tick binds only a
+   * bounded batch. The rest remain available for the next tick. */
+  for(unsigned i=0;i<6;i++){
+   row_preview_job_t rendered=queued[i];
+   s_slots[rendered.slot].state=ROW_PREVIEW_LOADING;
+   uint16_t *pixel=heap_caps_calloc(1,2,MALLOC_CAP_SPIRAM);
+   stage_preview_result(&rendered,catalog[i].path,&pixel,true,1,1);
+   assert(!pixel);
+  }
+  expected_metadata_file=NULL;delivered_before=delivered;
+  draw_previews();assert(delivered==delivered_before+ROW_PREVIEW_PUBLISH_BATCH);
+  draw_previews();assert(delivered==delivered_before+6);
+  free(catalog);
+  puts("PASS: decoded RAM reuse without allocations/HTTP/queue, file revision invalidation, actual RGB-hit worker, credential/profile fences and all 64 requests queued");
+  lv_obj_delete(consumer);files_row_preview_suspend();
+  for(int i=0;i<ROW_PREVIEW_SLOT_COUNT;i++)reset_slot_image(&s_slots[i]);
+  heap_caps_free(s_slots);s_slots=NULL;assert(!owned_bytes);
+  puts("PASS: off-lock PNG decode, invalid/oversized PNG, failed preview retry, batched UI delivery and close/reopen");
 }
 #else
 #include "ui_preview_lightbox.c"
+int xQueueReceive(QueueHandle_t queue,void *job,unsigned timeout)
+{
+ (void)queue;(void)job;(void)timeout;
+ assert(!"fallback-only Lightbox should have no queued work");
+ return 0;
+}
 static void run(void){
  uint16_t *source=malloc(286*215*2);for(int i=0;i<286*215;i++)source[i]=0x1234;
  lv_image_dsc_t image={.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,.w=286,.h=215,.stride=572},.data_size=286*215*2,.data=(uint8_t*)source};

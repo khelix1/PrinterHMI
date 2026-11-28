@@ -9,13 +9,16 @@
 static bool test_png_fit(const uint8_t *,size_t,uint16_t *,int,int);
 static bool test_render(const lv_image_dsc_t *,uint16_t *,int,int);
 static void test_set_src(lv_obj_t *,const void *);
+static lv_timer_t *test_timer_create(lv_timer_cb_t,uint32_t,void *);
 #define thumbnail_render_to_rgb565_fit test_render
 #define thumbnail_render_png_rgb565_fit test_png_fit
 #define lv_image_set_src test_set_src
+#define lv_timer_create test_timer_create
 #include "ui_preview_lightbox.c"
 #undef thumbnail_render_to_rgb565_fit
 #undef thumbnail_render_png_rgb565_fit
 #undef lv_image_set_src
+#undef lv_timer_create
 #include "custom_theme.h"
 
 static unsigned source_boundary;
@@ -24,10 +27,12 @@ static unsigned queued,fetches,delays,png_decodes;
 static unsigned char *fixture_png;
 static size_t fixture_size;
 static bool display_locked,use_png;
-static bool fail_memory,fail_queue,fail_task,fail_fetch,fail_lock;
-static unsigned receive_count;
+static bool fail_memory,fail_queue,fail_send,fail_task,fail_timer,fail_fetch,fail_lock;
+static int metadata_status=200;
+static unsigned lock_attempts;
 static size_t owned_bytes;
 static fullscreen_job_t queued_job;
+static fullscreen_job_t *pending_job;
 static jmp_buf worker_end;
 static void (*host_hook)(void),(*key_hook)(void),(*port_hook)(void),(*queue_hook)(void),(*task_hook)(void),(*fetch_hook)(void),(*render_hook)(void),(*download_hook)(void);
 static uint16_t source_pixels[4]={0x1234,0x1234,0x1234,0x1234};
@@ -47,15 +52,32 @@ typedef struct {size_t bytes;max_align_t alignment;} allocation_t;
 void *heap_caps_malloc(size_t size,uint32_t caps){assert(caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(fail_memory)return NULL;allocation_t*a=malloc(sizeof(*a)+size);assert(a);a->bytes=size;owned_bytes+=size;return a+1;}
 void *heap_caps_calloc(size_t n,size_t size,uint32_t caps){void*p=heap_caps_malloc(n*size,caps);if(p)memset(p,0,n*size);return p;}
 void heap_caps_free(void *p){if(!p)return;allocation_t*a=(allocation_t*)p-1;assert(owned_bytes>=a->bytes);owned_bytes-=a->bytes;free(a);}
-bool bsp_display_lock(unsigned timeout){assert(timeout==1000||timeout==2500);assert(!display_locked);return (display_locked=!fail_lock);}
+bool bsp_display_lock(unsigned timeout){assert(timeout==2500);assert(!display_locked);++lock_attempts;return (display_locked=!fail_lock);}
 void bsp_display_unlock(void){assert(display_locked);display_locked=false;}
-QueueHandle_t xQueueCreate(unsigned count,size_t size){assert(count==1&&size==sizeof(fullscreen_job_t));hook(&queue_hook);return fail_queue?NULL:(void*)1;}
-int xQueueOverwrite(QueueHandle_t queue,const void *job){assert(queue==(void*)1);queued++;queued_job=*(const fullscreen_job_t*)job;return pdTRUE;}
-int xQueueReceive(QueueHandle_t queue,void *job,unsigned timeout){assert(queue==(void*)1&&timeout==portMAX_DELAY);if(receive_count++)longjmp(worker_end,1);*(fullscreen_job_t*)job=queued_job;return pdTRUE;}
+QueueHandle_t xQueueCreate(unsigned count,size_t size){assert(count==1&&size==sizeof(fullscreen_job_t *));hook(&queue_hook);return fail_queue?NULL:(void*)1;}
+int xQueueSend(QueueHandle_t queue,const void *job,unsigned timeout){
+ assert(queue==(void*)1&&!timeout&&!pending_job);
+ if(fail_send)return 0;
+ ++queued;pending_job=*(fullscreen_job_t *const *)job;queued_job=*pending_job;
+ return pdTRUE;
+}
+int xQueueReceive(QueueHandle_t queue,void *job,unsigned timeout){
+ assert(queue==(void*)1);
+ if(!pending_job){
+  if(timeout==portMAX_DELAY)longjmp(worker_end,1);
+  assert(!timeout);return 0;
+ }
+ *(fullscreen_job_t **)job=pending_job;pending_job=NULL;return pdTRUE;
+}
+static lv_timer_t *test_timer_create(lv_timer_cb_t cb,uint32_t interval,void *data)
+{
+ assert(cb==fullscreen_poll&&interval==50&&!data);
+ return fail_timer?NULL:lv_timer_create(cb,interval,data);
+}
 int xTaskCreatePinnedToCore(void(*worker)(void*),const char*name,unsigned stack,void*arg,unsigned priority,void*handle,int core){assert(worker==fullscreen_preview_worker&&!strcmp(name,"preview_full")&&stack==8192&&!arg&&priority==3&&!handle&&core==0);hook(&task_hook);return fail_task?0:pdPASS;}
 void vTaskDelay(unsigned delay){assert(delay==500);delays++;}
 void thumbnail_manager_url_encode(const char *in,char *out,size_t n){snprintf(out,n,"%s",in);}
-bool moonraker_fetch_file_metadata(const char*host,int port,const char*key,const char*file,char*body,size_t n,int*code,esp_err_t*error){assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(key,"test-key")&&!strcmp(file,"part.gcode"));fetches++;snprintf(body,n,"metadata");*code=200;*error=ESP_OK;hook(&fetch_hook);return !fail_fetch;}
+bool moonraker_fetch_file_metadata(const char*host,int port,const char*key,const char*file,char*body,size_t n,int*code,esp_err_t*error){assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(key,"test-key")&&!strcmp(file,"part.gcode"));fetches++;snprintf(body,n,"metadata");*code=metadata_status;*error=ESP_OK;hook(&fetch_hook);return !fail_fetch&&metadata_status==200;}
 bool moonraker_find_thumbnail_path(const char *json,const char *file,char *out,size_t n){assert(!strcmp(json,"metadata")&&!strcmp(file,"part.gcode"));snprintf(out,n,"thumb.png");return true;}
 static unsigned png_fetches;
 bool moonraker_fetch_thumbnail_encoded_with_api_key(const char*host,int port,const char*key,const char*file,uint8_t**out,size_t*n){(void)key;assert(!strcmp(host,"printer.local")&&port==7125&&!strcmp(file,"thumb.png"));png_fetches++;*n=use_png?fixture_size:8;*out=heap_caps_calloc(1,*n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);if(*out&&use_png)memcpy(*out,fixture_png,*n);hook(&download_hook);return *out!=NULL;}
@@ -73,9 +95,10 @@ bool custom_theme_surface_opacity(uint8_t*a){(void)a;return false;}
 static lv_point_t point;static bool pressed;
 static void read_touch(lv_indev_t *input,lv_indev_data_t *data){(void)input;data->point=point;data->state=pressed?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;}
 static void tap(lv_indev_t *input,lv_obj_t *object){lv_obj_update_layout(s_preview_lightbox);lv_area_t area;lv_obj_get_coords(object,&area);point=(lv_point_t){(area.x1+area.x2)/2,(area.y1+area.y2)/2};pressed=true;lv_indev_read(input);pressed=false;lv_indev_read(input);}
-static void run_worker(void){receive_count=0;if(!setjmp(worker_end))fullscreen_preview_worker(NULL);}
+static void run_worker(void){if(!setjmp(worker_end))fullscreen_preview_worker(NULL);}
+static void deliver(void){assert(s_result_timer);fullscreen_poll(s_result_timer);}
 static void launch(lv_obj_t *image){unsigned before=queued;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before+1&&fullscreen_job_is_current(&queued_job));}
-static void closed(void){ui_preview_lightbox_close();assert(!s_preview_lightbox&&!s_preview_image&&!s_preview_hint&&!s_fallback_pixels&&!s_fullscreen_pixels&&!owned_bytes);}
+static void closed(void){ui_preview_lightbox_close();assert(!s_preview_lightbox&&!s_preview_image&&!s_preview_hint&&!s_fallback_pixels&&!s_fullscreen_pixels&&!s_result&&!s_result_timer&&!pending_job&&!owned_bytes);}
 static void checks(lv_indev_t *input)
 {
  lv_obj_t *image=lv_image_create(lv_screen_active());lv_image_set_src(image,&source);
@@ -105,20 +128,28 @@ static void checks(lv_indev_t *input)
   ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_preview_lightbox&&owned_bytes==8);closed();
  }
  s_preview_queue=NULL;fail_queue=true;before=queued;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_preview_lightbox);closed();fail_queue=false;
- s_preview_worker_started=false;fail_task=true;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_preview_lightbox);closed();fail_task=false;
- host_hook=changed;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_preview_lightbox);closed();
- preview_lightbox_show_image(&source);lv_label_set_text(s_preview_hint,"part.gcode");const char *aliased_file=lv_label_get_text(s_preview_hint);before=queued;ui_preview_lightbox_show_file_object(s_preview_image,aliased_file);assert(queued==before+1&&!strcmp(queued_job.file,"part.gcode"));closed();
- launch(image);uint16_t *fallback=s_fallback_pixels;run_worker();assert(s_fullscreen_pixels&&s_fullscreen_pixels[0]==0xabcd&&!s_fallback_pixels&&owned_bytes==(size_t)900*520*2);assert(lv_image_get_src(s_preview_image)==&s_fullscreen_image);closed();
- launch(image);fallback=s_fallback_pixels;fail_fetch=true;unsigned reads=fetches;run_worker();assert(fetches==reads+3&&s_fallback_pixels==fallback&&!s_fullscreen_pixels&&strstr(lv_label_get_text(s_preview_hint),"ORIGINAL"));fail_fetch=false;closed();
- launch(image);fail_lock=true;reads=fetches;run_worker();assert(fetches==reads&&s_fallback_pixels);fail_lock=false;closed();
- launch(image);changed();reads=fetches;run_worker();assert(fetches==reads&&!s_fullscreen_pixels);closed();
+  s_preview_worker_started=false;fail_task=true;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_preview_lightbox);closed();fail_task=false;
+  host_hook=changed;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_preview_lightbox);closed();
+  fail_timer=true;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_fallback_pixels&&owned_bytes==8&&!s_result_timer);closed();fail_timer=false;
+  fail_send=true;ui_preview_lightbox_show_file_object(image,"part.gcode");assert(queued==before&&s_fallback_pixels&&owned_bytes==8&&!s_result_timer);closed();fail_send=false;
+  preview_lightbox_show_image(&source);lv_label_set_text(s_preview_hint,"part.gcode");const char *aliased_file=lv_label_get_text(s_preview_hint);before=queued;ui_preview_lightbox_show_file_object(s_preview_image,aliased_file);assert(queued==before+1&&!strcmp(queued_job.file,"part.gcode"));closed();
+  launch(image);uint16_t *fallback=s_fallback_pixels;run_worker();
+  assert(s_result&&s_result->pixels&&!s_result->api_key[0]&&s_fallback_pixels==fallback&&!s_fullscreen_pixels);
+  deliver();
+  assert(s_fullscreen_pixels&&s_fullscreen_pixels[0]==0xabcd&&!s_fallback_pixels&&owned_bytes==(size_t)900*520*2);assert(lv_image_get_src(s_preview_image)==&s_fullscreen_image);closed();
+  launch(image);fallback=s_fallback_pixels;fail_fetch=true;unsigned reads=fetches;run_worker();deliver();
+  assert(fetches==reads+3&&s_fallback_pixels==fallback&&!s_fullscreen_pixels&&strstr(lv_label_get_text(s_preview_hint),"ORIGINAL"));fail_fetch=false;closed();
+  launch(image);metadata_status=403;reads=fetches;unsigned waits=delays;run_worker();deliver();
+  assert(fetches==reads+1&&delays==waits&&s_fallback_pixels&&!s_fullscreen_pixels);closed();metadata_status=200;
+  launch(image);changed();reads=fetches;run_worker();assert(fetches==reads&&!s_fullscreen_pixels);
+  deliver();assert(!s_result_timer&&s_fallback_pixels);closed();
  launch(image);ui_preview_lightbox_close();preview_lightbox_show_image(&source);request=s_request_id;reads=fetches;run_worker();assert(fetches==reads&&s_request_id==request&&owned_bytes==8);closed();
  launch(image);unsigned png_before=png_fetches;fetch_hook=reopen;run_worker();
  assert(s_preview_lightbox&&owned_bytes==8&&!s_fullscreen_pixels&&png_fetches==png_before);closed();
  launch(image);fetch_hook=changed;run_worker();assert(png_fetches==png_before&&!s_fullscreen_pixels);closed();
  launch(image);render_hook=reopen;run_worker();assert(s_preview_lightbox&&owned_bytes==8&&!s_fullscreen_pixels);closed();
  launch(image);render_hook=delete_image;run_worker();assert(s_preview_lightbox&&!s_preview_image&&!s_fullscreen_pixels&&owned_bytes==8);closed();
- launch(image);render_hook=delete_hint;run_worker();assert(s_fullscreen_pixels&&!s_preview_hint);closed();
+  launch(image);render_hook=delete_hint;run_worker();deliver();assert(s_fullscreen_pixels&&!s_preview_hint);closed();
  for(unsigned boundary=1;boundary<=2;boundary++){
   launch(image);uint16_t *pending=heap_caps_malloc(900*520*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);source_boundary=boundary;
   assert(!fullscreen_publish(&queued_job,&pending));if(boundary==1)assert(pending);else assert(!pending);
@@ -128,12 +159,22 @@ static void checks(lv_indev_t *input)
  launch(image);uint16_t *pixels=heap_caps_malloc(900*520*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);changed();assert(!fullscreen_publish(&queued_job,&pixels)&&pixels);heap_caps_free(pixels);closed();
  /* Actual high-res PNG decode uses no display lock and keeps every edge
   * of the source, colors, and centered black margins. */
- use_png=true;launch(image);unsigned decodes=png_decodes;run_worker();
- assert(png_decodes==decodes+1&&s_fullscreen_pixels&&!s_fallback_pixels);
+  use_png=true;launch(image);unsigned decodes=png_decodes,locks=lock_attempts;
+  fail_lock=true;run_worker();fail_lock=false;
+  assert(png_decodes==decodes+1&&lock_attempts==locks&&!s_fullscreen_pixels&&s_fallback_pixels&&s_result);
+  deliver();
+  assert(s_fullscreen_pixels&&!s_fallback_pixels);
  assert(s_fullscreen_pixels[0]==0&&s_fullscreen_pixels[34*900]==0);
  assert(s_fullscreen_pixels[35*900]==0xf800&&s_fullscreen_pixels[35*900+899]==0x001f);
  assert(s_fullscreen_pixels[484*900]==0xf800&&s_fullscreen_pixels[485*900]==0);
- closed();
+  closed();
+  launch(image);run_worker();assert(s_result&&s_result->pixels);closed();
+  launch(image);run_worker();changed();deliver();
+  assert(s_fallback_pixels&&!s_fullscreen_pixels&&!s_result_timer&&!s_result);closed();
+  launch(image);request=pending_job->request_id;before=queued;
+  launch(image);
+  assert(queued==before+1&&pending_job->request_id!=request&&owned_bytes==8+sizeof(*pending_job));
+  run_worker();deliver();assert(s_fullscreen_pixels);closed();
  launch(image);download_hook=reopen;decodes=png_decodes;run_worker();
  assert(png_decodes==decodes&&s_preview_lightbox&&owned_bytes==8&&!s_fullscreen_pixels);
  closed();
@@ -151,5 +192,5 @@ int main(void)
  for(int theme=0;theme<5;theme++)for(int density=0;density<3;density++)for(int large=0;large<2;large++){
   ui_theme_set_active((ui_theme_id_t)theme);ui_theme_set_density((ui_density_id_t)density);ui_theme_set_accessibility((ui_accessibility_t){.large_text=large});checks(input);
  }
- lv_indev_delete(input);lv_display_delete(display);lv_free(fixture_png);lv_deinit();puts("PASS: fullscreen native taps, owned action/field retirement, aliased snapshots, replacement cleanup, guarded queue launch, actual worker success/retry/stale render publication and bounded buffer cleanup across five themes/densities/text sizes");
+  lv_indev_delete(input);lv_display_delete(display);lv_free(fixture_png);lv_deinit();puts("PASS: fullscreen native taps, aliased snapshots, latest-request queue, lock-free PNG handoff, fallback/retry and stale result cleanup across five themes/densities/text sizes");
 }

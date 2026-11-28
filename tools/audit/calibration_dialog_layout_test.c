@@ -60,7 +60,7 @@ bool moonraker_live_websocket_connected(void){return true;}
 bool moonraker_live_websocket_request_endstops(uint32_t id){(void)id;queries++;return true;}
 void endstop_status_controller_reset(void){memset(&endstops,0,sizeof(endstops));}
 uint32_t endstop_status_controller_begin(uint32_t o){endstops.owner_generation=o;endstops.waiting=true;return 1;}
-void endstop_status_controller_failed(const char *s){snprintf(endstops.error,sizeof(endstops.error),"%s",s);}
+void endstop_status_controller_failed(uint32_t id,uint32_t owner,const char *s){(void)id;(void)owner;snprintf(endstops.error,sizeof(endstops.error),"%s",s);}
 void endstop_status_controller_snapshot(endstop_status_snapshot_t *o){*o=endstops;}
 bool send_command(const char *s){sends++;snprintf(command,sizeof(command),"%s",s);if(send_hook)send_hook();return send_accept;}
 bool ready(const char *s){(void)s;return state.moonraker_ok&&state.live_data_ok&&strcmp(state.printer_state,"printing")&&strcmp(state.printer_state,"paused")&&strcmp(state.printer_state,"error")&&strcmp(state.printer_state,"shutdown");}

@@ -82,7 +82,7 @@ int64_t esp_timer_get_time(void){return now;}
 bool moonraker_live_websocket_connected(void){return ws;}
 void endstop_status_controller_reset(void){memset(&endstops,0,sizeof(endstops));}
 uint32_t endstop_status_controller_begin(uint32_t owner){endstops.owner_generation=owner;endstops.waiting=true;endstops.updated_us=now;return ++endstops.request_id;}
-void endstop_status_controller_failed(const char*m){errors++;endstops.waiting=false;snprintf(endstops.error,sizeof(endstops.error),"%s",m);endstops.updated_us=now;}
+void endstop_status_controller_failed(uint32_t id,uint32_t owner,const char*m){assert(id==endstops.request_id&&owner==endstops.owner_generation);errors++;endstops.waiting=false;snprintf(endstops.error,sizeof(endstops.error),"%s",m);endstops.updated_us=now;}
 void endstop_status_controller_snapshot(endstop_status_snapshot_t*out){*out=endstops;unsigned m=snapshot_mode;snapshot_mode=0;if(m==1)ui_endstop_status_close();}
 bool moonraker_live_websocket_request_endstops(uint32_t id){(void)id;queries++;unsigned m=mode;mode=0;if(m==1)refresh(NULL);if(m==2)ui_endstop_status_close();if(m==3){ui_endstop_status_close();ui_endstop_status_show();}if(m==4){generation++;ui_endstop_status_close();ui_endstop_status_show();}if(m==5)generation++;return accept;}
 static void reset(void){ui_endstop_status_close();setup();}
@@ -92,7 +92,18 @@ static void checks(void){
  reset();ui_endstop_status_show();endstops.waiting=false;now+=2000000;before=queries;snapshot_mode=1;refresh(NULL);assert(!s_popup&&queries==before);
  reset();before=queries;strcpy(live.printer_state,"startup");ui_endstop_status_show();assert(queries==before&&strstr(lv_label_get_text(s_body),"unavailable"));strcpy(live.printer_state,"ready");ws=false;refresh(NULL);assert(queries==before);ws=true;strcpy(live.printer_state,"printing");refresh(NULL);assert(queries==before&&strstr(lv_label_get_text(s_body),"paused"));
  reset();ui_endstop_status_show();lv_obj_delete(s_body);assert(!s_body&&!s_timer);before=queries;refresh(NULL);assert(queries==before);ui_endstop_status_close();assert(timers()==baseline);
- reset();ui_endstop_status_show();generation++;before=queries;ui_endstop_status_show();assert(s_owner==generation&&queries==before+1);ui_endstop_status_close();
+  reset();ui_endstop_status_show();generation++;before=queries;ui_endstop_status_show();assert(s_owner==generation&&queries==before+1);ui_endstop_status_close();
+  reset();ui_endstop_status_show();
+  endstops.valid=true;endstops.count=1;strcpy(endstops.items[0].name,"x");
+  refresh(NULL);assert(strstr(lv_label_get_text(s_body),"Last reported")&&strstr(lv_label_get_text(s_body),"x:  OPEN"));
+  endstops.waiting=false;strcpy(endstops.error,"Endstop query timed out.");
+  refresh(NULL);assert(strstr(lv_label_get_text(s_body),"timed out")&&strstr(lv_label_get_text(s_body),"x:  OPEN"));
+  ws=false;refresh(NULL);assert(!strstr(lv_label_get_text(s_body),"x:  OPEN"));
+  ws=true;before=queries;refresh(NULL);assert(queries==before+1);
+  lv_obj_t *foreign=lv_button_create(s_popup);
+  lv_obj_add_event_cb(foreign,close_cb,LV_EVENT_CLICKED,NULL);click(foreign);assert(s_popup);
+  lv_obj_add_state(s_close,LV_STATE_DISABLED);click(s_close);assert(s_popup);
+  lv_obj_remove_state(s_close,LV_STATE_DISABLED);click(s_close);assert(!s_popup&&!s_timer);
 }
 #elif defined(TEST_MOTION)
 #include "ui_motion_diagnostics.c"

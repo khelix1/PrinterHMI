@@ -1,31 +1,12 @@
 #include "printer_file_controller.h"
 
-#include <stdio.h>
 #include <string.h>
 
-#include "esp_err.h"
 #include "esp_log.h"
 
-#include "moonraker.h"
 #include "thumbnail_session.h"
 
 static const char *TAG = "printer_file_ctrl";
-
-static void set_status(
-    char *status_text,
-    size_t status_text_size,
-    const char *text)
-{
-    if (!status_text || status_text_size == 0) {
-        return;
-    }
-
-    snprintf(
-        status_text,
-        status_text_size,
-        "%s",
-        text ? text : "");
-}
 
 bool printer_file_controller_select_file(
     const char *path,
@@ -48,76 +29,4 @@ bool printer_file_controller_select_file(
         show_detail_popup();
     }
     return true;
-}
-
-bool printer_file_controller_start_file(
-    bool network_ready,
-    const char *host,
-    int port,
-    const char *api_key,
-    const char *filename,
-    char *status_text,
-    size_t status_text_size,
-    bool *outcome_uncertain)
-{
-    if (outcome_uncertain) *outcome_uncertain = false;
-    if (!network_ready ||
-        !host ||
-        !host[0] ||
-        !filename ||
-        !filename[0]) {
-
-        set_status(
-            status_text,
-            status_text_size,
-            "Start print: no WiFi or file");
-
-        return false;
-    }
-
-    int http_code = 0;
-    esp_err_t err = ESP_FAIL;
-
-    ESP_LOGI(
-        TAG,
-        "START_PRINT_API filename=%s",
-        filename);
-
-    bool ok = moonraker_start_print_file(
-        host,
-        port,
-        api_key,
-        filename,
-        &http_code,
-        &err,
-        outcome_uncertain);
-
-    if (ok) {
-        if (status_text && status_text_size > 0) {
-            snprintf(
-                status_text,
-                status_text_size,
-                "Start print: %.80s",
-                filename);
-        }
-
-        return true;
-    }
-
-    ESP_LOGW(
-        TAG,
-        "START_PRINT_API failed err=%s code=%d",
-        esp_err_to_name(err),
-        http_code);
-
-    if (status_text && status_text_size > 0) {
-        snprintf(
-            status_text,
-            status_text_size,
-            "Start print failed HTTP %d %s",
-            http_code,
-            esp_err_to_name(err));
-    }
-
-    return false;
 }

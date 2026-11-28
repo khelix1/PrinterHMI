@@ -49,6 +49,7 @@ typedef struct {
     lv_obj_t *empty;
     uint32_t rendered_generation;
     uint32_t owner_generation;
+    bool showing_retired_owner;
 } ui_devices_catalog_state_t;
 
 static ui_devices_catalog_state_t *s_devices;
@@ -201,7 +202,8 @@ static void update_filter_buttons(
 static void add_device_card(
     const device_descriptor_t *device,
     size_t catalog_index,
-    size_t visible_index)
+    size_t visible_index,
+    uint32_t generation)
 {
     if (!s_devices || !s_devices->list || !device) {
         return;
@@ -234,14 +236,21 @@ static void add_device_card(
     lv_label_set_long_mode(s_devices->rows[visible_index].object, LV_LABEL_LONG_SCROLL_CIRCULAR);
     ui_text_fit_single_line(s_devices->rows[visible_index].kind, UI_FONT_CAPTION);
     lv_obj_t *value = s_devices->rows[visible_index].value;
-    lv_label_set_text(value, "--");
+    if (ui_value_set_text(value, "--")) ui_text_fit_single_line(value, UI_FONT_CAPTION);
 
     ui_devices_live_values_register(
         visible_index,
         value,
-        catalog_index);
+        catalog_index,
+        generation);
 }
 
+static bool catalog_get_current(size_t index, device_descriptor_t *device, uint32_t generation)
+{
+    uint32_t sampled;
+    return device_catalog_controller_get_with_generation(index, device, &sampled) &&
+        sampled == generation;
+}
 
 static size_t devices_page_size(void){return DEVICE_UI_MAX_VISIBLE;}
 
@@ -369,7 +378,8 @@ static void render_catalog(void)
     device_catalog_status_t status;
     device_catalog_controller_status(&status);
 
-    if (s_devices->owner_generation != moonraker_config_generation())
+    s_devices->showing_retired_owner = s_devices->owner_generation != moonraker_config_generation();
+    if (s_devices->showing_retired_owner)
         memset(&status, 0, sizeof(status));
     update_filter_buttons(&status);
     for (size_t i = 0; i < DEVICE_UI_MAX_VISIBLE; ++i)
@@ -416,9 +426,9 @@ static void render_catalog(void)
          ++index) {
         device_descriptor_t device;
 
-        if (device_catalog_controller_get(
+        if (catalog_get_current(
                 index,
-                &device) &&
+                &device, status.generation) &&
             filter_matches(
                 s_devices->filter,
                 device.kind)) {
@@ -458,9 +468,9 @@ static void render_catalog(void)
              ++index) {
             device_descriptor_t device;
 
-            if (!device_catalog_controller_get(
+            if (!catalog_get_current(
                     index,
-                    &device) ||
+                    &device, status.generation) ||
                 !filter_matches(
                     s_devices->filter,
                     device.kind)) {
@@ -474,7 +484,8 @@ static void render_catalog(void)
             add_device_card(
                 &device,
                 index,
-                visible);
+                visible,
+                status.generation);
             ++visible;
         }
     }
@@ -493,8 +504,11 @@ static void devices_refresh_timer_cb(
     device_catalog_status_t status;
     device_catalog_controller_status(&status);
 
-    if (s_devices->owner_generation != moonraker_config_generation() ||
-        status.generation != s_devices->rendered_generation) {
+    if (s_devices->owner_generation != moonraker_config_generation()) {
+        if (!s_devices->showing_retired_owner) render_catalog();
+        return;
+    }
+    if (status.generation != s_devices->rendered_generation) {
         render_catalog();
         return;
     }
@@ -503,6 +517,12 @@ static void devices_refresh_timer_cb(
     ui_devices_live_values_update();
 }
 
+static bool devices_control_clicked(lv_event_t *event, lv_obj_t *control)
+{
+    return control && !lv_obj_has_state(control, LV_STATE_DISABLED) &&
+        lv_event_get_target_obj(event) == control &&
+        lv_event_get_current_target_obj(event) == control;
+}
 
 static void devices_page_event_cb(
     lv_event_t *event)
@@ -515,6 +535,8 @@ static void devices_page_event_cb(
 
     intptr_t direction =
         (intptr_t)lv_event_get_user_data(event);
+    if (!devices_control_clicked(event, direction < 0 ?
+            s_devices->previous_button : s_devices->next_button)) return;
 
     if (direction < 0) {
         if (s_devices->page_index == 0) {
@@ -549,7 +571,8 @@ static void devices_filter_event_cb(
         (intptr_t)lv_event_get_user_data(event);
 
     if (selected < DEVICE_FILTER_ALL ||
-        selected >= DEVICE_FILTER_COUNT) {
+        selected >= DEVICE_FILTER_COUNT ||
+        !devices_control_clicked(event, s_devices->filter_buttons[selected])) {
         return;
     }
 

@@ -37,11 +37,12 @@ transient decoder work and the fullscreen buffers. Pixel buffers in these pools
 use PSRAM only; allocation failure preserves the previous valid profile preview
 or leaves a Files placeholder instead of consuming large internal-RAM blocks.
 
-Fullscreen owns a small, aspect-preserving fallback snapshot. Changing or deleting
-its source page/cache cannot change that snapshot. Once the original 900×520
-fullscreen canvas is installed, the fallback is released. Closing the overlay
-invalidates image resources and releases both owned buffers. Loading/retry,
-native sizing and tap-to-close behavior remain in place.
+Fullscreen owns a small, aspect-preserving fallback snapshot independently of
+the source page or cache. The worker fetches and decodes the larger PNG, then
+hands its buffer to the UI timer. Installing the 900×520 fullscreen canvas
+releases the fallback. Closing the overlay cancels pending delivery and releases
+its owned buffers. A transfer already in flight can finish, but its result is
+discarded if the lightbox or printer has changed.
 
 The shared decoder already uses `no_cache` for temporary image descriptors and
 closes its decode session on success/failure; this behavior is retained. SD cache
@@ -95,11 +96,22 @@ changelog for release status.
 
 ## Aspect-aware pipeline checks
 
+Dashboard, Printer, and File Details decode PNGs in the render worker and bind
+the result on the UI timer. Active-print and File Details requests each keep
+their newest waiting render. The active result must match the printer and
+print-job revision; the details result must match the current selection.
+The worker saves an accepted preview to SD after the UI has installed it.
+
+Live and details requests share one downloader. Its current request owns its
+file until delivery, independently of which file is selected in Files. If
+details opens during an active download, the latest open selection takes the
+next turn. Finishing a print retires live work without cancelling details.
+
 `python3 tools/audit/aspect_preview_pipeline_test.py` exercises the production
 Dashboard restore/apply/render-worker functions and Active Print canvas reuse
 against real LVGL. It checks wide/portrait/square dimension changes, packed stride,
-source-header invalidation, profile cache restore, stale worker rejection and
-containment in all four themes/text sizes. Renderer tests verify each packed
+source-header invalidation, deferred UI delivery, competing renders, stale
+worker rejection, and containment across themes and text sizes. Renderer tests verify each packed
 pixel, output dimensions and untouched buffer tails; cache tests cover variable
 Files descriptor dimensions and publication ownership.
 

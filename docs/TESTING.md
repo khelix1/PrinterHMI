@@ -4493,3 +4493,67 @@ For File Details worker scheduling (v7.3.187-dev), select several files while
 a request is pending. Only the final selection should be fetched after the
 current request finishes. An explicit permission denial should report the
 failure after one request, while transient errors retain normal retries.
+
+For background Start Print (v7.3.189-dev), delay the reply from a test server.
+The panel should remain responsive, the review should show the request is
+being sent, and repeat taps should send only one POST. Close the review or
+switch away while waiting; the reply must not open Dashboard over the new view.
+With the original review still open, an accepted reply should open Dashboard.
+Exercise both explicit rejection and an unconfirmed response to verify their
+different retry behavior. The host audits cover stale printer/job state before
+submission, request setup, and late UI completion.
+
+For Files row previews (v7.3.190-dev), scroll through a folder with several
+thumbnails while previews arrive. Completed thumbnails should appear as the
+UI becomes available. Force a thumbnail fetch to fail, then restore the
+server and refresh the same list. Missing previews should retry while the
+existing thumbnails and scroll position stay in place. Close Files or switch
+printers while previews are pending; no old results should attach to new rows.
+
+For fullscreen previews (v7.3.191-dev), open a thumbnail with a slow high-res
+response. The original preview should remain visible and stay dismissible.
+Close and reopen on a different file while the first request is pending: only
+the current file's upgrade should appear. An explicit metadata permission
+denial should leave the original preview visible after one request.
+
+For Dashboard, Printer, and File Details renders (v7.3.192-dev), open and close
+File Details for another file after the active print's PNG is downloaded.
+Dashboard and Printer should still show the active job's preview, and File
+Details should show only its own selection. Change printers or run the same
+G-code as a new job while a render is pending; the old preview must not be
+installed for the new job. The host aspect-preview audit covers a busy display,
+competing renders, and SD writes after UI acceptance.
+
+For thumbnail downloads (v7.3.193-dev), open Printer or open, close, and
+reselect File Details while an active print's thumbnail is downloading.
+Dashboard and Printer should show the active job's image, and only the current
+details selection should receive the next download. Let a print finish while a
+details download is in progress; the details preview should still appear.
+Switch printers or restart the same file while a live download is pending;
+the old result must not be installed.
+
+For Console bursts (v7.3.194-dev), send more lines than fit in one refresh
+while Console is open, including a burst large enough to wrap the log.
+The history should catch up in order over several ticks. With Follow off, a
+retained line should stay in place. Repeat with a search that matches no new
+lines, then clear the log while it is catching up. The Console layout audit
+covers both cases, sequence rollover, and incremental command echo updates.
+
+For Devices (v7.3.195-dev), use Studio Dark and Operator with large text.
+Open Devices → Heat or Air, then check missing readings, a valid zero target,
+and a fan reporting 1%. Switch printers and reopen Devices; the new readings
+must appear under the new printer's rows. Check disabled pagination at both
+ends, and open Graphs/Telemetry and Endstops from the header.
+
+For Endstops (v7.3.196-dev), open Devices → Endstops while the printer is
+idle. Check that a refresh or timeout labels the previous sample “Last
+reported readings”. Disconnect and reconnect; old values should clear and
+the first new sample should be requested as soon as the connection is ready.
+Close and reopen the dialog in Studio Dark and Operator with large text.
+
+For TMC Diagnostics (v7.3.197-dev), open Tools → TMC Diagnostics on a
+printer with multiple TMC drivers. Select a driver, then verify its readings
+and the status caption in Studio Dark and Operator with large text. Switch
+printers and reopen the dialog; the new printer starts with its own readings.
+Host checks cover rediscovery, invalid names and temperatures, and mixed
+valid and malformed fault flags.

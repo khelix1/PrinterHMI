@@ -46,7 +46,7 @@ static void cache_unlock(void)
 
 
 static portMUX_TYPE s_download_lock = portMUX_INITIALIZER_UNLOCKED;
-static bool s_thumb_task_running, s_thumb_ready, s_thumb_failed, s_thumb_force_refresh;
+static bool s_thumb_task_running, s_thumb_ready, s_thumb_failed;
 static uint32_t s_request_revision, s_completed_generation;
 static uint8_t *s_completed_png;
 static size_t s_completed_len;
@@ -116,21 +116,6 @@ uint32_t thumbnail_manager_request_revision(void)
     uint32_t revision = s_request_revision;
     portEXIT_CRITICAL(&s_download_lock);
     return revision;
-}
-
-bool thumbnail_manager_force_refresh(void)
-{
-    portENTER_CRITICAL(&s_download_lock);
-    bool refresh = s_thumb_force_refresh;
-    portEXIT_CRITICAL(&s_download_lock);
-    return refresh;
-}
-
-void thumbnail_manager_set_force_refresh(bool force_refresh)
-{
-    portENTER_CRITICAL(&s_download_lock);
-    s_thumb_force_refresh = force_refresh;
-    portEXIT_CRITICAL(&s_download_lock);
 }
 
 void thumbnail_manager_url_encode(const char *in, char *out, size_t out_sz)
@@ -413,7 +398,6 @@ static void thumbnail_manager_download_task(void *arg)
 
     portENTER_CRITICAL(&s_download_lock);
     if (download_is_current(job)) {
-        s_thumb_force_refresh = false;
         s_completed_generation = job->generation;
         s_thumb_ready = ok;
         s_thumb_failed = !ok;

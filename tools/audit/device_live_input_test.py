@@ -36,6 +36,13 @@ int main(void){
  replacement=parse("[\"temperature_sensor chamber\"]");device_catalog_controller_update_from_objects(replacement);
  cJSON *status=parse("{\"temperature_sensor chamber\":{\"temperature\":42.5}}");
  assert(device_catalog_controller_merge_status(status));device_descriptor_t device;assert(device_catalog_controller_get(0,&device)&&device.live_value_valid&&strstr(device.live_value,"42.5"));
+ device_catalog_status_t before,after;device_catalog_controller_status(&before);
+ uint32_t sampled=0;swap_after_unlock=1;
+ assert(device_catalog_controller_get_with_generation(0,&device,&sampled)&&
+        sampled==before.generation&&device.live_value_valid);
+ device_catalog_controller_status(&after);assert(after.generation!=sampled);
+ assert(device_catalog_controller_get_with_generation(0,&device,&sampled)&&
+        sampled==after.generation&&!device.live_value_valid);
  device_catalog_controller_update_from_objects(replacement);swap_after_unlock=2;
  assert(!device_catalog_controller_merge_status(status));assert(!swap_after_unlock);
  assert(device_catalog_controller_get(0,&device)&&!device.live_value_valid); /* Rebuilt catalog did not inherit old data. */
@@ -45,7 +52,20 @@ int main(void){
  cJSON *objects=parse("[\"tmc2209 stepper_x\"]");motion_diagnostics_controller_update_objects(objects);cJSON_Delete(objects);
  status=parse("{\"tmc2209 stepper_x\":{\"drv_status\":{\"ot\":1e999}}}");
  assert(motion_diagnostics_controller_merge_status(status));cJSON_Delete(status);
- motion_diagnostics_snapshot_t motion;motion_diagnostics_controller_snapshot(&motion);assert(motion.driver_count==1&&motion.drivers[0].status_valid&&!motion.drivers[0].fault);
+ motion_diagnostics_snapshot_t motion;motion_diagnostics_controller_snapshot(&motion);
+ assert(motion.driver_count==1&&motion.drivers[0].status_valid&&motion.drivers[0].status_incomplete&&!motion.drivers[0].fault);
+ status=parse("{\"tmc2209 stepper_x\":{\"run_current\":0.8,\"temperature\":-999,\"drv_status\":{\"ot\":true,\"s2ga\":\"unknown\",\"otpw\":0}}}");
+ assert(motion_diagnostics_controller_merge_status(status));cJSON_Delete(status);
+ objects=parse("[\"tmc2209 stepper_y\",\"tmc2209 stepper_x\",\"tmc2209 stepper_x\",\"tmc2209 bad\\nname\"]");
+ motion_diagnostics_controller_update_objects(objects);cJSON_Delete(objects);
+ motion_diagnostics_controller_snapshot(&motion);
+ assert(motion.driver_count==2&&motion.drivers_truncated&&!strcmp(motion.drivers[0].name,"tmc2209 stepper_y"));
+ assert(!motion.drivers[0].status_valid&&motion.drivers[1].fault&&motion.drivers[1].status_incomplete);
+ assert(motion.drivers[1].run_valid&&!motion.drivers[1].temperature_valid);
+ objects=parse("[\"tmc2209 stepper_y\"]");motion_diagnostics_controller_update_objects(objects);cJSON_Delete(objects);
+ objects=parse("[\"tmc2209 stepper_x\",\"tmc2209 stepper_y\"]");motion_diagnostics_controller_update_objects(objects);cJSON_Delete(objects);
+ motion_diagnostics_controller_snapshot(&motion);
+ assert(motion.driver_count==2&&!motion.drivers[0].status_valid&&!motion.drivers[0].run_valid);
  endstop_status_snapshot_t stops;uint32_t id=endstop_status_controller_begin(9);
  double invalid[]={id+0.5,NAN,INFINITY,-INFINITY,(double)ENDSTOP_REQUEST_FIRST-1,2147483648.0};
  for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){
@@ -54,8 +74,19 @@ int main(void){
  }
  cJSON *r=response(id);assert(endstop_status_controller_merge(r,10));endstop_status_controller_snapshot(&stops);assert(stops.waiting&&!stops.valid);
  assert(endstop_status_controller_merge(r,9));endstop_status_controller_snapshot(&stops);assert(!stops.waiting&&stops.valid&&stops.count==1&&stops.items[0].triggered);
- uint32_t next=endstop_status_controller_begin(9);assert(next!=id&&endstop_status_controller_merge(r,9));cJSON_Delete(r);endstop_status_controller_snapshot(&stops);assert(stops.waiting&&stops.request_id==next);
- now=5000000;endstop_status_controller_snapshot(&stops);assert(!stops.waiting&&!stops.valid&&strstr(stops.error,"timed out"));
+ uint32_t next=endstop_status_controller_begin(9);assert(next!=id&&endstop_status_controller_merge(r,9));cJSON_Delete(r);
+ endstop_status_controller_failed(id,9,"Old send failure");
+ endstop_status_controller_snapshot(&stops);assert(stops.waiting&&stops.request_id==next&&stops.valid&&stops.items[0].triggered);
+ now=ENDSTOP_QUERY_TIMEOUT_US;r=response(next);
+ cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetObjectItemCaseSensitive(r,"result"),"x",cJSON_CreateString("open"));
+ assert(endstop_status_controller_merge(r,9));cJSON_Delete(r);
+ endstop_status_controller_snapshot(&stops);assert(!stops.waiting&&stops.valid&&stops.items[0].triggered&&strstr(stops.error,"timed out"));
+ next=endstop_status_controller_begin(9);r=response(next);
+ cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetObjectItemCaseSensitive(r,"result"),"x",cJSON_CreateString("unknown"));
+ assert(endstop_status_controller_merge(r,9));cJSON_Delete(r);
+ endstop_status_controller_snapshot(&stops);assert(stops.valid&&stops.items[0].triggered&&strstr(stops.error,"No valid"));
+ next=endstop_status_controller_begin(10);endstop_status_controller_snapshot(&stops);assert(stops.waiting&&!stops.valid&&!stops.count);
+ now+=ENDSTOP_QUERY_TIMEOUT_US;endstop_status_controller_snapshot(&stops);assert(!stops.waiting&&!stops.valid&&strstr(stops.error,"timed out"));
  cJSON_Delete(replacement);assert(!depth);
  puts("PASS: device catalog replacement race, non-finite readings/driver flags, fractional/non-finite endstop IDs, stale owners/responses and timeout handling");
 }

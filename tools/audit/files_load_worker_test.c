@@ -11,6 +11,7 @@ static lv_obj_t *page=(void*)1;
 static char status[160],last_path[160],notice[48];
 static int32_t scroll_y;
 static unsigned scroll_restores;
+static unsigned retry_previews, retry_missing;
 static ui_files_action_cb_t close_cb;
 static unsigned folder_rows;
 static char folder_paths[64][160];
@@ -40,6 +41,8 @@ bool moonraker_live_websocket_take_file_change(void){bool value=notification;not
 void ui_files_refresh(void){assert(!in_worker);refreshes++;}
 bool ui_files_can_refresh_rows(void){assert(!in_worker);return !detail||embedded;}
 void files_row_preview_suspend(void){assert(!in_worker);}
+void files_row_preview_retry_failed(void){assert(!in_worker);retry_previews++;}
+void ui_files_retry_missing_previews(void){assert(!in_worker);retry_missing++;}
 void ui_files_set_close_callback(ui_files_action_cb_t cb){assert(!in_worker&&cb==files_page_closed);close_cb=cb;}
 void ui_files_set_browser_callbacks(ui_files_search_cb_t a,ui_files_action_cb_t b,ui_files_folder_cb_t c,ui_files_action_cb_t d){(void)a;(void)b;(void)c;(void)d;assert(!in_worker);}
 void ui_files_set_file_thumbnail(const char *p,const lv_image_dsc_t *i){(void)p;(void)i;assert(!in_worker);}
@@ -94,11 +97,13 @@ int main(void){
  files_page_controller_set_search("");assert(cleared>stable_clears);
  load("parts/subfolder/first");run_worker();poll();
  files_page_controller_open_folder("parts/subfolder");
- scroll_y=180;unsigned keep_clears=cleared,keep_previews=preview_begin,keep_restores=scroll_restores;
+  scroll_y=180;unsigned keep_clears=cleared,keep_previews=preview_begin,keep_restores=scroll_restores;
+  unsigned before_retry=retry_previews;
  load("parts/subfolder/first");
  assert(cleared==keep_clears&&scroll_y==180&&strstr(notice,"Refreshing"));
  run_worker();poll();
- assert(cleared==keep_clears&&preview_begin==keep_previews&&scroll_y==180&&!notice[0]);
+  assert(cleared==keep_clears&&preview_begin==keep_previews&&scroll_y==180&&!notice[0]);
+  assert(retry_previews==before_retry+1&&retry_missing==retry_previews);
  load("parts/subfolder/second");run_worker();poll();
  assert(cleared==keep_clears+1&&scroll_restores==keep_restores+1&&scroll_y==180);
  assert(!strcmp(s_folder,"parts/subfolder")&&!strcmp(last_path,"parts/subfolder/second.gcode"));

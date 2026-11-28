@@ -35,13 +35,6 @@ static ui_printer_layout_t printer_layout;
 static ui_printer_info_cards_t printer_info_cards;
 static ui_printer_actions_t printer_actions;
 static bool (*host_send)(const char *);
-static char selected_file[256]="Spool holder.gcode",thumbnail_path[256];
-static void safe_copy(char *out,size_t size,const char *text){snprintf(out,size,"%s",text);}
-static char *thumbnail_session_selected_file(void){return selected_file;}
-static size_t thumbnail_session_selected_file_size(void){return sizeof(selected_file);}
-static char *thumbnail_session_selected_thumbnail_path(void){return thumbnail_path;}
-static void thumbnail_preview_coordinator_reset(void){}
-static void thumbnail_session_clear_png_buffer(void){}
 #include "ui_drybox.h"
 static void ui_network_refresh_bridge(void){}
 static const char *printer_banner_text(void){return "Simulated printer";}
@@ -58,7 +51,7 @@ void host_printer_refresh(void){
  .printer_panel=printer_panel,.banner_label=printer_banner_label,
  .speed_label=printer_fan_label,.flow_label=printer_speed_label,.layer_label=printer_flow_label,.filament_label=printer_filament_label,
  .motion_button=printer_actions.motion,.home_button=printer_home_btn,.pause_button=printer_pause_btn,.resume_button=printer_resume_btn,.object_button=printer_object_btn,.cancel_button=printer_cancel_btn,
- .info_cards=&printer_info_cards,.banner_text="Simulated printer",.printer_state=m.printer_state,.printer_file=m.printer_file,.selected_preview_file=selected_file,
+ .info_cards=&printer_info_cards,.banner_text="Simulated printer",.printer_state=m.printer_state,.printer_file=m.printer_file,
  .live_velocity=m.live_velocity,.live_flow=m.live_flow,.speed_factor=m.speed_factor,.flow_factor=m.flow_factor,.current_layer=m.current_layer,.total_layer=m.total_layer,.progress=m.progress,
  .hotends=m.hotends,.hotend_count=m.hotend_count,
  .nozzle_temp=m.nozzle_temp,.nozzle_target=m.nozzle_target,.bed_temp=m.bed_temp,.bed_target=m.bed_target,.part_fan_speed=m.part_fan_speed,.print_duration=m.print_duration,

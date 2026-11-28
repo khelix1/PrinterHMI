@@ -4,6 +4,7 @@
 #include "ui_value_update.h"
 
 #include <stdbool.h>
+#include <math.h>
 #include <string.h>
 
 #include "device_catalog_controller.h"
@@ -19,21 +20,30 @@ typedef struct {
     uint32_t owner_generation;
     lv_obj_t *labels[DEVICE_LIVE_VALUE_CAPACITY];
     size_t catalog_indices[DEVICE_LIVE_VALUE_CAPACITY];
+    uint32_t catalog_generations[DEVICE_LIVE_VALUE_CAPACITY];
     size_t count;
 } ui_devices_live_values_state_t;
 
 static ui_devices_live_values_state_t s_live;
 
-static double percent_value(
-    double value)
+static bool temperature_available(double value)
 {
-    if (value >= 0.0 && value <= 1.01) {
-        return value * 100.0;
-    }
-
-    return value;
+    return isfinite(value) && value >= -273.15;
 }
 
+static bool percentage_available(double value)
+{
+    return isfinite(value) && value >= 0 && value <= 100;
+}
+
+static void format_temperature_pair(char *out, size_t size, double actual,
+                                    double target, bool active)
+{
+    char actual_text[24] = "--", target_text[24] = "--";
+    if (temperature_available(actual)) lv_snprintf(actual_text, sizeof(actual_text), "%.1f", actual);
+    if (temperature_available(target)) lv_snprintf(target_text, sizeof(target_text), "%.1f", target);
+    lv_snprintf(out, size, "%s / %s C%s", actual_text, target_text, active ? "  ACTIVE" : "");
+}
 
 static bool format_known_live_value(
     const device_descriptor_t *device,
@@ -47,7 +57,7 @@ static bool format_known_live_value(
     }
 
     for (size_t index = 0;
-         index < state->hotend_count;
+         index < state->hotend_count && index < sizeof(state->hotends) / sizeof(state->hotends[0]);
          ++index) {
         const moonraker_hotend_t *hotend =
             &state->hotends[index];
@@ -55,39 +65,34 @@ static bool format_known_live_value(
         if (strcmp(
                 device->object_name,
                 hotend->object_name) == 0) {
-            lv_snprintf(
-                output,
-                output_size,
-                "%.1f / %.1f C%s",
-                hotend->temperature,
-                hotend->target,
-                hotend->active ? "  ACTIVE" : "");
+             if (!temperature_available(hotend->temperature) && !temperature_available(hotend->target))
+                 return false;
+             format_temperature_pair(output, output_size, hotend->temperature, hotend->target, hotend->active);
             return true;
         }
     }
 
     if (strcmp(device->object_name, "heater_bed") == 0) {
-        lv_snprintf(
-            output,
-            output_size,
-            "%.1f / %.1f C",
-            state->bed_temp,
-            state->bed_target);
+        if (!temperature_available(state->bed_temp) && !temperature_available(state->bed_target))
+            return false;
+        format_temperature_pair(output, output_size, state->bed_temp, state->bed_target, false);
         return true;
     }
 
     if (strcmp(device->object_name, "fan") == 0) {
+        if (!percentage_available(state->part_fan_speed)) return false;
         lv_snprintf(
             output,
             output_size,
             "%.0f%%",
-            percent_value(state->part_fan_speed));
+                state->part_fan_speed);
         return true;
     }
 
     if (strcmp(
             device->object_name,
-            "temperature_sensor drybox_center") == 0) {
+             "temperature_sensor drybox_center") == 0) {
+        if (!temperature_available(state->chamber_temp)) return false;
         lv_snprintf(
             output,
             output_size,
@@ -98,19 +103,21 @@ static bool format_known_live_value(
 
     if (strcmp(
             device->object_name,
-            "sht3x drybox_env") == 0) {
-        lv_snprintf(
-            output,
-            output_size,
-            "%.1f C  %.0f%% RH",
-            state->air_temp,
-            state->humidity);
+             "sht3x drybox_env") == 0) {
+        const bool temp = temperature_available(state->air_temp);
+        const bool humidity = percentage_available(state->humidity);
+        if (!temp && !humidity) return false;
+        char air[24] = "--", rh[24] = "--";
+        if (temp) lv_snprintf(air, sizeof(air), "%.1f", state->air_temp);
+        if (humidity) lv_snprintf(rh, sizeof(rh), "%.0f", state->humidity);
+        lv_snprintf(output, output_size, "%s C  %s%% RH", air, rh);
         return true;
     }
 
     if (strcmp(
             device->object_name,
-            "heater_generic drybox_heater") == 0) {
+             "heater_generic drybox_heater") == 0) {
+        if (!temperature_available(state->heater_target)) return false;
         lv_snprintf(
             output,
             output_size,
@@ -122,17 +129,19 @@ static bool format_known_live_value(
 
     if (strcmp(
             device->object_name,
-            "fan_generic drybox_fan") == 0) {
+             "fan_generic drybox_fan") == 0) {
+        if (!percentage_available(state->drybox_fan_speed)) return false;
         lv_snprintf(
             output,
             output_size,
             "%.0f%%",
-            percent_value(state->drybox_fan_speed));
+                state->drybox_fan_speed);
         return true;
     }
 
     if (strcmp(device->object_name, "toolhead") == 0 &&
-        state->toolhead_position_valid) {
+        state->toolhead_position_valid && isfinite(state->toolhead_x) &&
+        isfinite(state->toolhead_y) && isfinite(state->toolhead_z)) {
         lv_snprintf(
             output,
             output_size,
@@ -145,7 +154,7 @@ static bool format_known_live_value(
 
     if (filament) {
         for (size_t index = 0;
-             index < filament->sensor_count;
+             index < filament->sensor_count && index < sizeof(filament->sensors) / sizeof(filament->sensors[0]);
              ++index) {
             const moonraker_filament_sensor_t *sensor =
                 &filament->sensors[index];
@@ -226,7 +235,8 @@ void ui_devices_live_values_clear(void)
 void ui_devices_live_values_register(
     size_t visible_index,
     lv_obj_t *value_label,
-    size_t catalog_index)
+    size_t catalog_index,
+    uint32_t catalog_generation)
 {
     if (!s_live.owner ||
         !value_label ||
@@ -240,6 +250,7 @@ void ui_devices_live_values_register(
     lv_obj_add_event_cb(value_label, live_label_deleted, LV_EVENT_DELETE, NULL);
     s_live.catalog_indices[visible_index] =
         catalog_index;
+    s_live.catalog_generations[visible_index] = catalog_generation;
 
     if (visible_index + 1 > s_live.count) {
         s_live.count = visible_index + 1;
@@ -270,50 +281,40 @@ void ui_devices_live_values_update(void)
             continue;
         }
 
-        if (!live) {
-            ui_value_set_text(label, ui_text("Unavailable"));
-            ui_value_set_color(label, UI_TEXT_DIM, 0);
-            ui_text_fit_single_line(label, UI_FONT_CAPTION);
-            continue;
-        }
-
         device_descriptor_t device;
-
-        if (!device_catalog_controller_get(
-                s_live.catalog_indices[visible],
-                &device)) {
-            ui_value_set_text(label, ui_text("--"));
+        uint32_t generation;
+        if (!live || !device_catalog_controller_get_with_generation(
+                s_live.catalog_indices[visible], &device, &generation) ||
+                generation != s_live.catalog_generations[visible] ||
+                s_live.owner_generation != moonraker_config_generation()) {
+            if (ui_value_set_text(label, ui_text("Unavailable")))
+                ui_text_fit_single_line(label, UI_FONT_CAPTION);
+            ui_value_set_color(label, UI_TEXT_DIM, 0);
             continue;
         }
 
         char value[80];
-
+        const char *text;
+        lv_color_t color = UI_TEXT_BRIGHT;
         if (format_known_live_value(
                 &device,
                 &state,
                 &filament,
                 value,
                 sizeof(value))) {
-            ui_value_set_text(label, value);
-            ui_value_set_color(label, UI_TEXT_BRIGHT, 0);
+            text = value;
         } else if (device.live_value_valid) {
-            ui_value_set_text(
-                label,
-                device.live_value);
-            ui_value_set_color(label, UI_TEXT_BRIGHT, 0);
+            text = device.live_value;
         } else {
             bool expects_live_value =
                 device_catalog_controller_has_live_value_source(
                     device.object_name);
 
-            ui_value_set_text(
-                label,
-                expects_live_value
-                    ? ui_text("Waiting for data")
-                    : ui_text("Discovered"));
-            ui_value_set_color(label, UI_TEXT_DIM, 0);
+            text = ui_text(expects_live_value ? "Waiting for data" : "Discovered");
+            color = UI_TEXT_DIM;
         }
-        ui_text_fit_single_line(label, UI_FONT_CAPTION);
+        if (ui_value_set_text(label, text)) ui_text_fit_single_line(label, UI_FONT_CAPTION);
+        ui_value_set_color(label, color, 0);
     }
 }
 

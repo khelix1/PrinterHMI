@@ -15,10 +15,15 @@ bool custom_theme_surface_opacity(uint8_t *a){(void)a;return false;}
 uint32_t moonraker_config_generation(void){return 1;}
 static moonraker_state_t snapshot;
 static device_descriptor_t devices[3];
+static uint32_t catalog_generation=1;
 static bool present=true, expects=true;
 void moonraker_state_snapshot(moonraker_state_t *s){*s=snapshot;}
 void moonraker_filament_state_snapshot(moonraker_filament_state_t *s){memset(s,0,sizeof(*s));}
-bool device_catalog_controller_get(size_t i,device_descriptor_t *d){if(!present || i>=3)return false;*d=devices[i];return true;}
+bool device_catalog_controller_get_with_generation(size_t i,device_descriptor_t *d,uint32_t *generation){
+ *generation=catalog_generation;
+ if(!present || i>=3)return false;
+ *d=devices[i];return true;
+}
 bool device_catalog_controller_has_live_value_source(const char *n){(void)n;return expects;}
 static unsigned invalidations;
 static void invalidated(lv_event_t *e){(void)e;invalidations++;}
@@ -70,13 +75,23 @@ int main(void){
    lv_obj_t *owner=lv_obj_create(lv_screen_active());ui_devices_live_values_init(owner);
    memset(devices,0,sizeof(devices));strcpy(devices[0].object_name,"heater_bed");strcpy(devices[1].object_name,"generic");strcpy(devices[2].object_name,"other");
    devices[1].live_value_valid=true;strcpy(devices[1].live_value,"ON");snapshot.bed_temp=60;snapshot.bed_target=60;present=true;expects=true;
-   lv_obj_t *labels[3];for(unsigned i=0;i<3;i++){labels[i]=lv_label_create(owner);ui_devices_live_values_register(i,labels[i],i);}
+   lv_obj_t *labels[3];for(unsigned i=0;i<3;i++){labels[i]=lv_label_create(owner);ui_devices_live_values_register(i,labels[i],i,catalog_generation);}
    ui_devices_live_values_update();same(labels[0],"60.0 / 60.0 C");same(labels[1],"ON");same(labels[2],"Waiting for data");color(labels[2],UI_TEXT_DIM);
    lv_refr_now(d);invalidations=0;for(int i=0;i<100;i++)ui_devices_live_values_update();assert(!invalidations);
    snapshot.bed_temp=61;devices[2].live_value_valid=true;strcpy(devices[2].live_value,"25 %");ui_devices_live_values_update();same(labels[0],"61.0 / 60.0 C");same(labels[2],"25 %");color(labels[2],UI_TEXT_BRIGHT);
    devices[2].live_value_valid=false;expects=false;ui_devices_live_values_update();same(labels[2],"Discovered");
-   present=false;ui_devices_live_values_update();same(labels[0],"--");
-   ui_devices_live_values_clear();lv_obj_t *rebuilt=lv_label_create(owner);ui_devices_live_values_register(0,rebuilt,1);present=true;ui_devices_live_values_update();same(rebuilt,"ON");
+   strcpy(devices[2].object_name,"fan");snapshot.part_fan_speed=1;expects=true;
+   snapshot.bed_temp=-999;snapshot.bed_target=0;
+   ui_devices_live_values_update();same(labels[0],"-- / 0.0 C");same(labels[2],"1%");
+   snapshot.bed_target=NAN;snapshot.part_fan_speed=-1;
+   ui_devices_live_values_update();same(labels[0],"Waiting for data");same(labels[2],"Waiting for data");
+   strcpy(devices[2].object_name,"sht3x drybox_env");
+   snapshot.air_temp=-5;snapshot.humidity=INFINITY;
+   ui_devices_live_values_update();same(labels[2],"-5.0 C  --% RH");
+   ++catalog_generation;ui_devices_live_values_update();same(labels[1],"Unavailable");
+   ui_devices_live_values_register(0,labels[0],0,catalog_generation);
+   present=false;ui_devices_live_values_update();same(labels[0],"Unavailable");
+   ui_devices_live_values_clear();lv_obj_t *rebuilt=lv_label_create(owner);ui_devices_live_values_register(0,rebuilt,1,catalog_generation);present=true;ui_devices_live_values_update();same(rebuilt,"ON");
    ui_devices_live_values_close();lv_obj_delete(owner);ui_devices_live_values_update();
   }
  }

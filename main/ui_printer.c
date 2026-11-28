@@ -178,8 +178,7 @@ void ui_printer_preview_create(lv_obj_t *parent)
 
 void ui_printer_preview_show(
     const char *printer_state,
-    const char *printer_file,
-    const char *selected_file)
+    const char *printer_file)
 {
     if (!s_preview_box) {
         return;
@@ -187,8 +186,6 @@ void ui_printer_preview_show(
 
     bool printer_is_live =
         printer_controller_is_live_state(printer_state);
-
-    (void)selected_file; /* An idle preview still represents the cached file. */
 
     const char *cached_file = NULL;
     uint32_t cached_revision = 0;

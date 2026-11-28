@@ -10,7 +10,6 @@
 #include "printer_controller.h"
 #include "printer_layer_resolver.h"
 #include "thumbnail_preview_coordinator.h"
-#include "thumbnail_session.h"
 #include "ui_dashboard.h"
 #include "ui_printer.h"
 
@@ -118,13 +117,6 @@ static void update_live_preview(
         .profile_generation = moonraker_config_generation(),
         .print_job_revision = state->print_job_revision,
 
-        .selected_print_file =
-            thumbnail_session_selected_file(),
-        .selected_print_file_size =
-            thumbnail_session_selected_file_size(),
-        .selected_thumbnail_path =
-            thumbnail_session_selected_thumbnail_path(),
-
         .dashboard_canvas_file =
             ui_dashboard_thumb_canvas_file(),
         .printer_canvas_file =
@@ -137,9 +129,8 @@ static void update_live_preview(
         .printer_image =
             ui_printer_preview_image_ref(),
 
-        .set_live_target = context->set_live_target,
-        .free_thumbnail = context->free_thumbnail,
-        .start_delayed = context->start_delayed,
+        .live_preview_ready = context->live_preview_ready,
+        .request_live_preview = context->request_live_preview,
     };
 
     thumbnail_preview_coordinator_update(&preview);
@@ -166,13 +157,7 @@ static void update_print_complete_cleanup(
         ui_dashboard_thumb_delete_canvas();
         ui_dashboard_thumb_set_placeholder("PRINT\nTHUMBNAIL");
 
-        /* File Details has its own selection and may be open while a live
-         * print ends. Let that popup finish its request normally. */
-        if (!context->file_details_open) {
-            thumbnail_session_selected_file()[0] = 0;
-            thumbnail_session_selected_thumbnail_path()[0] = 0;
-            if (context->free_thumbnail) context->free_thumbnail();
-        }
+        if (context->cancel_live_preview) context->cancel_live_preview();
 
         ESP_LOGI(TAG, "DASH_PRINT_COMPLETE cleanup");
     }

@@ -66,6 +66,7 @@ static void update_up_button(void)
 static lv_timer_t *s_files_refresh_timer = NULL;
 static bool s_files_refresh_pending = false;
 static bool s_files_print_dispatching;
+static uint32_t s_files_print_request, s_files_print_generation, s_files_print_job;
 #define FILES_START_ACK_WAIT_MS 5000U
 static bool s_files_start_pending, s_files_start_uncertain;
 static uint32_t s_files_start_owner, s_files_start_job, s_files_start_tick;
@@ -73,7 +74,7 @@ static void files_page_deleted(lv_event_t *event);
 
 static bool files_browser_ready(void)
 {
-    return s_printer_file_popup && !s_files_print_dispatching && !s_files_browser_dispatching &&
+    return s_printer_file_popup && !s_files_browser_dispatching &&
         s_files_generation==moonraker_config_generation();
 }
 static bool files_owned_click(lv_event_t *event,lv_obj_t *button)
@@ -135,7 +136,7 @@ static void file_row_field_deleted(lv_event_t *event)
 
 static bool files_preview_ready(void)
 {
-    return s_printer_file_popup && !s_files_print_dispatching && !s_files_preview_dispatching &&
+    return s_printer_file_popup && !s_files_preview_dispatching &&
         s_files_generation==moonraker_config_generation();
 }
 static void files_request_preview(file_row_context_t *row,ui_files_preview_cb_t preview)
@@ -281,6 +282,15 @@ static void request_visible_file_previews(void)
             if(s_files_epoch!=epoch || !files_preview_ready())return;
         }
     }
+}
+
+void ui_files_retry_missing_previews(void)
+{
+    if (!files_preview_ready()) return;
+    for (file_row_context_t *row = s_file_rows; row; row = row->next) {
+        if (!row->preview_image) row->preview_requested = false;
+    }
+    request_visible_file_previews();
 }
 
 /* An opaque list bounds scroll damage to the browser surface. A transparent
@@ -865,15 +875,13 @@ void ui_files_set_file_thumbnail(
             continue;
         }
 
-        if (row->file_icon) {
-            lv_obj_add_flag(row->file_icon, LV_OBJ_FLAG_HIDDEN);
-        }
-
         if (!row->preview_image) {
             row->preview_image = lv_image_create(row->preview_frame);
+            if (!row->preview_image) return;
             lv_obj_add_event_cb(row->preview_image,file_row_field_deleted,LV_EVENT_DELETE,row);
         }
 
+        if (row->file_icon) lv_obj_add_flag(row->file_icon, LV_OBJ_FLAG_HIDDEN);
         lv_image_set_src(row->preview_image, image);
         ui_thumbnail_fit_object(
             row->preview_image,
@@ -1196,9 +1204,11 @@ static lv_obj_t *s_detail_preview_box, *s_detail_filename_label;
 static lv_obj_t *s_print_confirm_popup;
 static lv_obj_t *s_print_accept_button;
 static lv_obj_t *s_print_connection_label;
+static lv_obj_t *s_print_cancel_label;
 static void print_confirm_cancel(lv_event_t *event);
 static char *s_detail_filename;
 static uint32_t s_print_confirm_generation, s_print_confirm_job;
+static uint32_t s_print_review_request;
 static int s_print_confirm_profile;
 static bool s_detail_metadata_ready;
 static uint32_t s_detail_generation;
@@ -1214,6 +1224,8 @@ static void detail_connection_refresh(lv_timer_t *timer)
         if(!state.moonraker_ok)reason="Offline - reconnect before printing.";
         else if(!state.live_data_ok)reason="Waiting for Klipper before printing.";
     }
+    if(!reason[0] && s_files_print_dispatching)
+        reason="Sending start request...";
     if(!reason[0] && s_files_start_pending &&
        s_files_start_owner==s_detail_generation &&
        s_files_start_job==state.print_job_revision &&
@@ -1233,6 +1245,8 @@ static void detail_connection_refresh(lv_timer_t *timer)
         else lv_obj_remove_state(s_print_accept_button,LV_STATE_DISABLED);
     }
     ui_value_set_text(s_print_connection_label,reason[0]?reason:"The selected printer will run this G-code file.");
+    ui_value_set_text(s_print_cancel_label,
+        s_files_print_dispatching && s_print_review_request == s_files_print_request ? "Close" : "Cancel");
     /* Inline readiness caption temporarily hidden at the operator's request. */
 }
 static void detail_deleted(lv_event_t *event)
@@ -1263,9 +1277,12 @@ static void print_confirm_deleted(lv_event_t *event)
     lv_obj_t *target=lv_event_get_target_obj(event);
     if(target==s_print_confirm_popup) {
         s_print_confirm_popup=NULL;s_print_accept_button=NULL;s_print_connection_label=NULL;
+        s_print_cancel_label=NULL;
+        s_print_review_request=0;
     } else {
         if(target==s_print_accept_button)s_print_accept_button=NULL;
         if(target==s_print_connection_label)s_print_connection_label=NULL;
+        if(target==s_print_cancel_label)s_print_cancel_label=NULL;
     }
 }
 
@@ -1274,6 +1291,8 @@ static void print_confirm_cancel(lv_event_t *event)
     (void)event;
     lv_obj_t *popup=s_print_confirm_popup;
     s_print_confirm_popup=s_print_accept_button=s_print_connection_label=NULL;
+    s_print_cancel_label=NULL;
+    s_print_review_request=0;
     if(popup)lv_obj_delete(popup);
 }
 
@@ -1345,15 +1364,31 @@ static void detail_cancel_event_cb(lv_event_t *e)
     }
 }
 
-void ui_files_print_unconfirmed(void)
+bool ui_files_print_complete(uint32_t request, bool started, bool uncertain,
+                             const char *message)
 {
-    if (!s_files_print_dispatching || !s_print_confirm_popup) return;
-    s_files_start_pending = s_files_start_uncertain = true;
-    s_files_start_owner = s_print_confirm_generation;
-    s_files_start_job = s_print_confirm_job;
-    s_files_start_tick = lv_tick_get();
-    ui_popup_feedback(lv_obj_get_child(s_print_confirm_popup,1), UI_STATUS_WARNING,
-        "START NOT CONFIRMED", "Check the printer before starting again.");
+    if (!s_files_print_dispatching || request != s_files_print_request) return false;
+    s_files_print_dispatching = false;
+    bool same_printer = s_files_print_generation == moonraker_config_generation();
+    if (same_printer && (started || uncertain)) {
+        s_files_start_pending = true;
+        s_files_start_uncertain = uncertain;
+        s_files_start_owner = s_files_print_generation;
+        s_files_start_job = s_files_print_job;
+        s_files_start_tick = lv_tick_get();
+    }
+
+    detail_connection_refresh(NULL);
+    if (!same_printer || request != s_print_review_request || !s_print_confirm_popup)
+        return false;
+    if (started) return true;
+    if (uncertain) {
+        ui_popup_feedback(lv_obj_get_child(s_print_confirm_popup,1), UI_STATUS_WARNING,
+            "START NOT CONFIRMED", "Check the printer before starting again.");
+    } else {
+        ui_files_print_feedback(message);
+    }
+    return false;
 }
 
 void ui_files_print_feedback(const char *message)
@@ -1390,7 +1425,6 @@ static void print_confirm_accept(lv_event_t *event)
         ui_files_print_feedback("Print not ready. Wait for the file details, then try again.");
         return;
     }
-    uint32_t owner=s_print_confirm_generation;
     /* A callback may close the detail view and free its filename. */
     size_t length=strlen(s_detail_filename)+1;
     char *reviewed_file=malloc(length);
@@ -1400,18 +1434,16 @@ static void print_confirm_accept(lv_event_t *event)
     }
     memcpy(reviewed_file,s_detail_filename,length);
     ui_files_start_cb_t start=s_detail_start_cb;
+    if (++s_files_print_request == 0) ++s_files_print_request;
+    uint32_t request = s_files_print_request;
+    s_files_print_generation = s_print_confirm_generation;
+    s_files_print_job = s_print_confirm_job;
+    s_print_review_request = request;
     s_files_print_dispatching=true;
     detail_connection_refresh(NULL);
-    if(start(reviewed_file)) {
-        s_files_start_pending=true;
-        s_files_start_uncertain=false;
-        s_files_start_owner=owner;
-        s_files_start_job=state.print_job_revision;
-        s_files_start_tick=lv_tick_get();
-    }
+    if (!start(reviewed_file, request, s_files_print_generation, s_files_print_job))
+        ui_files_print_complete(request, false, false, "Unable to queue this start request. Try again.");
     free(reviewed_file);
-    s_files_print_dispatching=false;
-    detail_connection_refresh(NULL);
 }
 
 static void detail_start_event_cb(lv_event_t *event)
@@ -1464,7 +1496,8 @@ static void detail_start_event_cb(lv_event_t *event)
     lv_obj_remove_style_all(footer);lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW_WRAP);lv_obj_set_style_pad_column(footer,UI_GAP_ROW,0);lv_obj_set_style_pad_row(footer,UI_GAP_ROW,0);
     ui_apply_divider_border(footer,LV_BORDER_SIDE_TOP);lv_obj_set_style_pad_top(footer,8,0);
-    lv_obj_t *cancel=ui_popup_add_action_at(footer,UI_POPUP_ACTION_CANCEL,"Cancel",0,0,LV_PCT(48),48,print_confirm_cancel,NULL,NULL);
+    lv_obj_t *cancel=ui_popup_add_action_at(footer,UI_POPUP_ACTION_CANCEL,"Cancel",0,0,LV_PCT(48),48,print_confirm_cancel,NULL,&s_print_cancel_label);
+    if(s_print_cancel_label)lv_obj_add_event_cb(s_print_cancel_label,print_confirm_deleted,LV_EVENT_DELETE,NULL);
     lv_obj_set_flex_grow(cancel,1);
     lv_obj_t *start=ui_popup_add_action_at(footer,UI_POPUP_ACTION_CONFIRM,"Start print",0,0,LV_PCT(48),48,print_confirm_accept,NULL,NULL);
     lv_obj_set_flex_grow(start,1);

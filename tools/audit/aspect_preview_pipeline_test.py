@@ -3,6 +3,7 @@
 from pathlib import Path
 import argparse
 import concurrent.futures
+import re
 import subprocess
 import tempfile
 root=Path(__file__).resolve().parents[2]
@@ -44,17 +45,20 @@ with tempfile.TemporaryDirectory(prefix="aspect-preview-pipeline-") as directory
     functions=[]
     start=main_source.index("    uint8_t *png;\n    size_t png_size;")
     end=main_source.index("} app_preview_job_t;",start)+len("} app_preview_job_t;")
-    (tmp/"app_preview_job.h").write_text("typedef struct {\n"+main_source[start:end])
+    owner_start=main_source.index("typedef enum {\n    THUMB_DOWNLOAD_NONE,")
+    owner_end=main_source.index("} thumb_download_t;",owner_start)+len("} thumb_download_t;")
+    (tmp/"app_preview_job.h").write_text(main_source[owner_start:owner_end]+"\ntypedef struct {\n"+main_source[start:end])
     for name in ["dashboard_preview_current", "dashboard_restore_active_profile_preview", "app_preview_job_free",
-                 "app_preview_job_current", "dash_thumb_render_task", "dash_thumb_render_ui_poll_cb",
-                 "dash_thumb_start_render_task", "printer_thumb_start_delayed"]:
-        start=main_source.index(f" {name}(")
-        for line in main_source.splitlines():
-            if line.startswith(("static void ", "static bool ")) and f" {name}(" in line and not line.endswith(";"):
-                start=main_source.index(line+"\n{")
-                break
-        end=main_source.index("\n}\n",start)+3
-        functions.append(main_source[start:end])
+                 "app_preview_retire_pending", "printer_thumb_stop_poll_if_idle", "printer_thumb_cancel_download",
+                 "printer_thumb_cancel_live",
+                 "printer_thumb_cleanup_for_popup_close", "app_preview_job_current", "app_preview_render_failed",
+                 "app_preview_publish", "dash_thumb_render_task", "dash_thumb_render_ui_poll_cb",
+                 "dash_thumb_start_render_task", "printer_thumb_live_ready", "printer_thumb_ensure_poll",
+                 "printer_thumb_start_download", "printer_thumb_start_live", "printer_thumb_start_popup",
+                 "printer_thumb_download_current", "printer_thumb_ui_poll_cb"]:
+        match=re.search(rf"^static (?:void|bool) {name}\([^;]*?\)\n\{{.*?^\}}",main_source,re.M|re.S)
+        assert match,name
+        functions.append(match.group())
     (tmp/"aspect_dashboard_functions.h").write_text("\n".join(functions))
     sources=["ui_thumbnail.c","thumbnail_render.c","ui_widgets.c","ui_theme.c","ui_theme_a.c","ui_theme_b.c","ui_theme_c.c","ui_theme_studio.c","ui_studio_icons.c","assets/fonts/studio/inter_18.c","assets/fonts/studio/inter_20.c","assets/fonts/studio/inter_24.c","assets/fonts/studio/inter_28.c","assets/fonts/studio/inter_32.c","assets/fonts/studio/inter_48.c","assets/fonts/studio/inter_64.c","assets/fonts/studio/inter_96.c","ui_font_fallback.c","ui_text.c"]
     executable=tmp/"aspect_preview_pipeline"

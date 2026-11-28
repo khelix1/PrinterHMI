@@ -13,7 +13,7 @@ typedef void (*files_row_preview_ready_cb_t)(
  * Begin a new Files-page preview generation. Unchanged endpoint/revision RGB565 images are
  * reusable across list reloads; stale jobs are discarded
  * by generation number. Begin/request are called under the display lock.
- * Worker publication takes the display lock before the slot mutex.
+ * Begin requires old row widgets to be detached; an LVGL timer publishes results.
  */
 void files_row_preview_begin(
     const char *host,
@@ -26,6 +26,9 @@ void files_row_preview_begin(
 /* Cancel queue and publication, retaining completed images for the next begin.
  * Called on the display thread. An HTTP transfer already in flight can finish. */
 void files_row_preview_suspend(void);
+
+/* An unchanged list refresh may retry the rows whose preview fetch failed. */
+void files_row_preview_retry_failed(void);
 
 /* Queue one visible file. Duplicate, ready, and in-flight requests are cheap. */
 void files_row_preview_request(const char *file);

@@ -81,14 +81,19 @@ static lv_obj_t *devices_label(
 }
 
 
-static void devices_open_telemetry_event_cb(
-    lv_event_t *event)
+static bool devices_header_clicked(lv_event_t *event)
 {
-    (void)event;
-
-    if (s_devices && s_devices->root &&
+    lv_obj_t *button = lv_event_get_target_obj(event);
+    return s_devices && s_devices->root && s_devices->root == lv_event_get_user_data(event) &&
         s_devices->owner_generation == moonraker_config_generation() &&
-        s_devices->open_telemetry) {
+        lv_event_get_code(event) == LV_EVENT_CLICKED &&
+        button == lv_event_get_current_target_obj(event) &&
+        !lv_obj_has_state(button, LV_STATE_DISABLED);
+}
+
+static void devices_open_telemetry_event_cb(lv_event_t *event)
+{
+    if (devices_header_clicked(event) && s_devices->open_telemetry) {
         s_devices->open_telemetry();
     }
 }
@@ -96,9 +101,7 @@ static void devices_open_telemetry_event_cb(
 
 static void endstops_cb(lv_event_t *event)
 {
-    (void)event;
-    if (s_devices && s_devices->root &&
-        s_devices->owner_generation == moonraker_config_generation())
+    if (devices_header_clicked(event))
         ui_endstop_status_show();
 }
 
@@ -187,14 +190,14 @@ void ui_devices_show(
             telemetry,
             devices_open_telemetry_event_cb,
             LV_EVENT_CLICKED,
-            NULL);
+            s_devices->root);
     }
 
     lv_obj_t *endstops = ui_button_create(banner, UI_BUTTON_OUTLINED, "Endstops");
     if (endstops) {
         lv_obj_set_size(endstops, 150, 44);
         lv_obj_align(endstops, LV_ALIGN_BOTTOM_RIGHT, -192, -8);
-        lv_obj_add_event_cb(endstops, endstops_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_add_event_cb(endstops, endstops_cb, LV_EVENT_CLICKED, s_devices->root);
     }
 
     if(ui_theme_is_studio()) {

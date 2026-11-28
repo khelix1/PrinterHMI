@@ -249,7 +249,7 @@ static void show_history_count(size_t visible, size_t count)
 static void finish_initial_load(void)
 {
     s_load.pending = false;
-    lv_timer_set_period(s_refresh_timer, CONSOLE_REFRESH_MS);
+    if (s_refresh_timer) lv_timer_set_period(s_refresh_timer, CONSOLE_REFRESH_MS);
 }
 
 static void load_initial_rows(void)
@@ -302,7 +302,7 @@ static void rebuild_output(void)
 {
     if (!s_output) return;
     console_scroll_t scroll = capture_scroll(s_load.pending ? s_load.visible : s_visible_count);
-    if (s_load.pending) finish_initial_load();
+    finish_initial_load();
     uint32_t newest;
     size_t count = console_controller_window(&newest), visible = 0;
     if (count > CONSOLE_LOG_CAPACITY) count = CONSOLE_LOG_CAPACITY;
@@ -326,50 +326,69 @@ static void rebuild_output(void)
     restore_scroll(scroll, visible);
 }
 
-/* Small live bursts extend the existing view by sequence. Explicit filter
- * changes and a cleared or replaced history still rebuild the view. */
-static bool append_live_output(size_t count, uint32_t newest)
+/* Keep retired labels behind the visible rows so the next entries can reuse
+ * them. A scroll anchor and retained rows keep their identity during a burst. */
+static void retire_live_rows(size_t expired)
 {
-    if (!s_rendered_sequence || !newest || !count || count > CONSOLE_LOG_CAPACITY)
-        return false;
-    uint32_t added = console_sequence_distance(newest, s_rendered_sequence);
-    if (!added || added >= count || added > CONSOLE_LOAD_ROWS) return false;
+    lv_obj_t *retired[CONSOLE_LOAD_ROWS];
+    for (size_t i = 0; i < expired; ++i) {
+        retired[i] = s_rows->rows[i];
+        lv_obj_add_flag(retired[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_to_index(retired[i], -1);
+    }
+    size_t remaining = s_visible_count - expired;
+    memmove(s_rows->rows, s_rows->rows + expired, remaining * sizeof(s_rows->rows[0]));
+    memmove(s_row_sequence, s_row_sequence + expired, remaining * sizeof(s_row_sequence[0]));
+    memcpy(s_rows->rows + remaining, retired, expired * sizeof(retired[0]));
+    memset(s_row_sequence + remaining, 0, expired * sizeof(s_row_sequence[0]));
+    s_visible_count = remaining;
+}
 
+static void catch_up_live_output(size_t count, uint32_t newest)
+{
+    if (count > CONSOLE_LOG_CAPACITY) count = CONSOLE_LOG_CAPACITY;
     console_scroll_t scroll = capture_scroll(s_visible_count);
     size_t expired = 0;
-    while (expired < s_visible_count &&
-           console_sequence_distance(newest, s_row_sequence[expired]) >= count)
-        expired++;
-    if (expired) {
-        for (size_t i = 0; i < expired; i++) lv_obj_delete(s_rows->rows[i]);
-        size_t remaining = CONSOLE_LOG_CAPACITY - expired;
-        memmove(s_rows->rows, s_rows->rows + expired, remaining * sizeof(s_rows->rows[0]));
-        memmove(s_row_sequence, s_row_sequence + expired, remaining * sizeof(s_row_sequence[0]));
-        memset(s_rows->rows + remaining, 0, expired * sizeof(s_rows->rows[0]));
-        memset(s_row_sequence + remaining, 0, expired * sizeof(s_row_sequence[0]));
-        s_visible_count -= expired;
-    }
+    while (expired < CONSOLE_LOAD_ROWS && expired < s_visible_count &&
+           (!count || console_sequence_distance(newest, s_row_sequence[expired]) >= count))
+        ++expired;
+    if (expired) retire_live_rows(expired);
 
-    size_t before = s_visible_count;
-    for (size_t i = added; i > 0 && s_visible_count < CONSOLE_LOG_CAPACITY; i--) {
+    /* Resample the window each tick. Skip entries already evicted from the
+     * ring, then consume the oldest unseen entries that are still retained. */
+    size_t unseen = s_rendered_sequence && newest
+        ? console_sequence_distance(newest, s_rendered_sequence) : count;
+    if (unseen > count) unseen = count;
+    size_t changed = expired;
+    for (size_t reads = 0; reads < CONSOLE_LOAD_READS && unseen &&
+         changed < CONSOLE_LOAD_ROWS && s_visible_count < CONSOLE_LOG_CAPACITY; ++reads) {
+        uint32_t sequence = console_sequence_at(newest, --unseen);
         console_entry_t entry;
-        if (!console_controller_get_sequence(console_sequence_at(newest, i - 1), &entry) ||
+        s_rendered_sequence = sequence;
+        if (!console_controller_get_sequence(sequence, &entry) ||
             !console_filter_matches(&entry, s_filter, s_query, s_hide_temperatures)) continue;
         size_t slot = s_visible_count++;
         lv_obj_t *label = write_row(s_rows->rows[slot], &entry);
         s_rows->rows[slot] = label;
         s_row_sequence[slot] = entry.sequence;
-        /* Past filters can leave hidden labels in the pool ahead of freshly
-         * allocated rows. Insert at the chronological position when reusing. */
         if (lv_obj_get_index(label) != (int32_t)slot)
             lv_obj_move_to_index(label, (int32_t)slot);
         lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
+        ++changed;
     }
-    s_rendered_count = count;
-    s_rendered_sequence = newest;
-    show_history_count(s_visible_count, count);
-    if (expired || before != s_visible_count) restore_scroll(scroll, s_visible_count);
-    return true;
+
+    bool catching_up = unseen || (!count && s_visible_count);
+    if (catching_up) {
+        ui_value_set_text(s_filter_count, "Updating...");
+        if (s_rows->empty) lv_obj_add_flag(s_rows->empty, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        s_rendered_count = count;
+        s_rendered_sequence = newest;
+        show_history_count(s_visible_count, count);
+    }
+    if (s_refresh_timer)
+        lv_timer_set_period(s_refresh_timer, catching_up ? CONSOLE_LOAD_MS : CONSOLE_REFRESH_MS);
+    if (changed || !count) restore_scroll(scroll, s_visible_count);
 }
 
 
@@ -424,7 +443,7 @@ static void refresh_timer_cb(lv_timer_t *timer)
 
     if (count != s_rendered_count ||
         sequence != s_rendered_sequence) {
-        if (!append_live_output(count, sequence)) rebuild_output();
+        catch_up_live_output(count, sequence);
     }
 
     update_connection();
@@ -734,7 +753,7 @@ static void send_command_cb(lv_event_t *event)
         ui_value_set_color(s_command_feedback,UI_WARN,0);
         if(s_command_feedback)lv_obj_scroll_to_view(s_command_feedback,LV_ANIM_OFF);
     }
-    rebuild_output();
+    refresh_timer_cb(NULL);
 }
 
 

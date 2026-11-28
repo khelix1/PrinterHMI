@@ -1,5 +1,59 @@
 # Changelog
 
+## [7.3.197-dev] - 2026-11-27
+
+- Keep readings with the same TMC driver when rediscovery reorders the list, and discard readings for removed drivers.
+- Show incomplete driver status when monitored flags are malformed. Keep valid fault and warning indications visible.
+- Skip unusable or duplicate driver names and show invalid temperatures as unavailable.
+
+## [7.3.196-dev] - 2026-11-27
+
+- Keep the last reported Endstops readings visible during refresh and retry. Clear them when the printer disconnects, changes, or starts printing.
+- Reject replies received after the query deadline, and distinguish malformed readings from a printer with no endstops.
+- Resume sampling immediately when the printer is available again. Only the current Close button dismisses the dialog.
+
+## [7.3.195-dev] - 2026-11-27
+
+- Show missing Devices readings as unavailable or partially known. Display low fan percentages without scaling them a second time.
+- Keep Devices readings tied to the catalog revision that supplied their row names. A stale page clears its rows once when the printer changes.
+- Ignore disabled Devices controls and clicks forwarded from unrelated widgets.
+
+## [7.3.194-dev] - 2026-11-27
+
+- Catch up with large Console message bursts in small UI batches. Keep retained rows and reuse expired labels as the log wraps.
+- Use the same incremental refresh after sending a command instead of rebuilding the entire history.
+- Update Studio audits for batched Console loading and inline Bed Mesh readiness.
+
+## [7.3.193-dev] - 2026-11-27
+
+- Keep active-print thumbnail downloads tied to the printer and job that started them. Opening or closing File Details or opening Printer no longer interrupts that fetch.
+- Let the latest open File Details selection take the next turn on the shared downloader. Print completion cancels only live preview work.
+- Count a live thumbnail as ready after its image is accepted, so a successful File Details download cannot suppress a live retry.
+
+## [7.3.192-dev] - 2026-11-27
+
+- Deliver decoded Dashboard, Printer, and File Details previews on the UI timer. Keep preview persistence in the worker.
+- Queue active-print and file-detail renders separately. Changing the browsed file or closing its details no longer discards an active-print render that already has its PNG.
+- Recheck the current print job and printer before installing an active preview, including consecutive prints of the same file.
+
+## [7.3.191-dev] - 2026-11-27
+
+- Deliver fullscreen PNG previews on the UI thread after background fetching and decoding, keeping the original preview visible while waiting.
+- Discard queued or completed fullscreen work when the lightbox closes or the printer changes. Rapid replacement keeps only the newest waiting request.
+- Stop retrying fullscreen metadata after an explicit permission denial.
+
+## [7.3.190-dev] - 2026-11-27
+
+- Deliver decoded Files row thumbnails in small batches on the UI timer. A busy display can no longer drop a finished preview.
+- Retry missing thumbnails on an unchanged refresh while keeping the existing rows, thumbnails, and scroll position.
+- Preserve the full configured API key for thumbnail requests and release buffers for invalidated rows.
+
+## [7.3.189-dev] - 2026-11-27
+
+- Send Start Print requests in a background worker so the panel stays responsive.
+- Recheck the reviewed printer and job immediately before submission. Keep a single request in flight and preserve the wait after an accepted or unconfirmed response.
+- Only an accepted response for the still-open review can open Dashboard. Closing the review while sending leaves the request in progress.
+
 ## [7.3.188-dev] - 2026-11-27
 
 - Stop writing the selected G-code path to flash when opening File Details; the old restore path is no longer used.

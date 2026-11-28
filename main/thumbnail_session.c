@@ -1,8 +1,6 @@
 #include "thumbnail_session.h"
 
 
-#include "thumbnail_manager.h"
-
 static char s_selected_file[160] = "";
 static char s_selected_thumbnail_path[192] = "";
 static char s_metadata_info[1024] = "";
@@ -45,15 +43,4 @@ void thumbnail_session_clear_selected_file(void)
 void thumbnail_session_clear_thumbnail_path(void)
 {
     s_selected_thumbnail_path[0] = '\0';
-}
-
-void thumbnail_session_clear_png_buffer(void)
-{
-    thumbnail_manager_mark_pending();
-    thumbnail_manager_clear_png();
-}
-
-void thumbnail_session_free_thumbnail(void)
-{
-    thumbnail_session_clear_png_buffer();
 }

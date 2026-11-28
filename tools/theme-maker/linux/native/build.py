@@ -29,11 +29,12 @@ if not match:raise RuntimeError('Filament status helper not found')
 (out/'filament_status.inc').write_text(match.group(0)+'\n')
 # Keep the real lightbox rendering/close implementation. Replace only the
 # asynchronous HTTP fetch entry with a local image fixture adapter.
-lightbox=(root/'main/ui_preview_lightbox.c').read_text().split('static bool fullscreen_job_is_current')[0]
-for include in ['bsp/esp-bsp.h','freertos/FreeRTOS.h','freertos/queue.h','freertos/task.h']:
+lightbox=(root/'main/ui_preview_lightbox.c').read_text()
+lightbox=lightbox[:lightbox.index('/* Fullscreen upgrade transport.')]
+for include in ['bsp/esp-bsp.h','freertos/FreeRTOS.h','freertos/queue.h','freertos/task.h',
+                'moonraker.h','moonraker_config_controller.h','moonraker_file_metadata.h','printer_files.h']:
  lightbox=lightbox.replace('#include "'+include+'"','')
-lightbox=lightbox.replace('static QueueHandle_t s_preview_queue;','').replace('static bool s_preview_worker_started;','')
-lightbox=re.sub(r'typedef struct \{.*?\} fullscreen_job_t;', '',lightbox,flags=re.S)
+lightbox+='\nstatic void fullscreen_cancel_request(void){__atomic_add_fetch(&s_request_id,1,__ATOMIC_RELAXED);}\n'
 lightbox+='\nvoid ui_preview_lightbox_show_file_object(lv_obj_t *obj,const char *file){(void)file;preview_lightbox_show_image_object(obj); }\n'
 (out/'lightbox_local.inc').write_text(lightbox)
 discovery=(root/'main/moonraker_discovery.c').read_text()

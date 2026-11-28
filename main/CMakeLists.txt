@@ -128,6 +128,7 @@ idf_component_register(
         "printer_layer_resolver.c"
         "printer_ui_controller.c"
         "printer_file_controller.c"
+        "file_print_start.c"
         "printer_files.c"
         "bed_mesh_controller.c"
         "ui_bed_mesh_gestures.c"

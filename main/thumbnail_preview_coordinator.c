@@ -6,10 +6,10 @@
 #include "esp_timer.h"
 
 #include "printer_controller.h"
-#include "thumbnail_manager.h"
 #include "printer_preview_identity.h"
+#include "printer_files.h"
 
-static char s_live_preview_file[160];
+static char s_live_preview_file[PRINTER_FILES_MAX_PATH];
 static uint32_t s_live_preview_generation, s_live_preview_job;
 static int64_t s_live_preview_retry_after_us;
 static unsigned s_live_preview_attempts;
@@ -62,13 +62,8 @@ void thumbnail_preview_coordinator_update(
         return;
     }
 
-    if (thumbnail_manager_task_running()) {
-        return;
-    }
-
     size_t file_length = strlen(context->printer_file);
-    if (!context->selected_print_file || file_length >= context->selected_print_file_size ||
-        file_length >= sizeof(s_live_preview_file)) return;
+    if (!context->request_live_preview || file_length >= sizeof(s_live_preview_file)) return;
 
     int64_t now = esp_timer_get_time();
     bool same_job = context->profile_generation == s_live_preview_generation &&
@@ -80,8 +75,8 @@ void thumbnail_preview_coordinator_update(
          * Retry without requiring Printer-page navigation, but do not keep
          * fetching metadata forever for files that have no thumbnail.
          */
-        if ((printer_preview_same_file(context->selected_print_file, context->printer_file) &&
-             thumbnail_manager_result() == THUMBNAIL_MANAGER_RESULT_READY) ||
+        if ((context->live_preview_ready &&
+             context->live_preview_ready(context->printer_file, context->print_job_revision)) ||
             s_live_preview_attempts >= LIVE_PREVIEW_MAX_ATTEMPTS ||
             now < s_live_preview_retry_after_us) {
             return;
@@ -96,16 +91,6 @@ void thumbnail_preview_coordinator_update(
     s_live_preview_generation = context->profile_generation;
     s_live_preview_job = context->print_job_revision;
     memcpy(s_live_preview_file, context->printer_file, file_length + 1);
-
-    memcpy(context->selected_print_file, s_live_preview_file, file_length + 1);
-
-    if (context->set_live_target) {
-        context->set_live_target();
-    }
-
-    if (context->selected_thumbnail_path) {
-        context->selected_thumbnail_path[0] = '\0';
-    }
 
     /* Profile switches invalidate these names before restoring an endpoint-
      * validated RGB canvas. Keep that canvas visible during fresh metadata/PNG
@@ -125,15 +110,6 @@ void thumbnail_preview_coordinator_update(
         context->printer_canvas_file[0] = '\0';
     }
 
-    thumbnail_manager_set_force_refresh(true);
-
     retire_preview_objects(context, keep_dashboard, keep_printer);
-
-    if (context->free_thumbnail) {
-        context->free_thumbnail();
-    }
-
-    if (context->start_delayed) {
-        context->start_delayed();
-    }
+    context->request_live_preview(context->printer_file, context->print_job_revision);
 }

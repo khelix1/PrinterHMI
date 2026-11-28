@@ -23,6 +23,7 @@ void ui_files_set_callbacks(ui_files_refresh_cb_t refresh_cb,
                                 ui_files_preview_cb_t preview_cb);
 void ui_files_set_file_thumbnail(const char *path,
                                      const lv_image_dsc_t *image);
+void ui_files_retry_missing_previews(void);
 void ui_files_clear_rows(void);
 void ui_files_add_file_entry(const char *path,
                                  double size,
@@ -42,8 +43,9 @@ void ui_files_set_browser_callbacks(
     ui_files_action_cb_t up_cb);
 
 typedef void (*ui_files_detail_cb_t)(void);
-/* Return true if accepted. The path remains valid until the callback returns. */
-typedef bool (*ui_files_start_cb_t)(const char *filename);
+/* Return true if queued or completed. Copy the path before returning if needed later. */
+typedef bool (*ui_files_start_cb_t)(const char *filename, uint32_t request,
+                                   uint32_t generation, uint32_t job);
 
 void ui_files_show_detail_popup(const char *filename_text,
                                     const char *metadata_text,
@@ -58,6 +60,7 @@ bool ui_files_can_refresh_rows(void);
 void ui_files_update_detail_metadata(const char *metadata_text,
                                          bool ready);
 
-/* A submitted request with no reliable response temporarily blocks retries. */
-void ui_files_print_unconfirmed(void);
+/* Finish on the display thread. True permits navigation after an accepted start. */
+bool ui_files_print_complete(uint32_t request, bool started, bool uncertain,
+                             const char *message);
 void ui_files_print_feedback(const char *message);

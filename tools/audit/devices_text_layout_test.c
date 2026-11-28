@@ -20,7 +20,11 @@ static uint32_t owner_generation=1;
 uint32_t moonraker_config_generation(void){return owner_generation;}
 static unsigned timer_count(void){unsigned n=0;for(lv_timer_t*t=lv_timer_get_next(NULL);t;t=lv_timer_get_next(t))n++;return n;}
 void device_catalog_controller_status(device_catalog_status_t*out){*out=status;}
-bool device_catalog_controller_get(size_t i,device_descriptor_t*out){if(i>=status.stored_count)return false;*out=entries[i];return true;}
+bool device_catalog_controller_get_with_generation(size_t i,device_descriptor_t*out,uint32_t *generation){
+ *generation=status.generation;
+ if(i>=status.stored_count)return false;
+ *out=entries[i];return true;
+}
 bool device_catalog_controller_has_live_value_source(const char*n){(void)n;return true;}
 const char*device_catalog_kind_label(device_kind_t k){const char*names[]={"THERMAL","AIR","POWER","SENSOR","OUTPUT","MOTION","OTHER"};return names[k];}
 void moonraker_state_snapshot(moonraker_state_t*out){*out=state;}
@@ -87,7 +91,11 @@ assert(strstr(lv_label_get_text(value),"205.0"));
 state.moonraker_ok=false;devices_refresh_timer_cb(s_devices->refresh_timer);assert(strstr(lv_label_get_text(banner),"Printer offline"));assert(!strcmp(lv_label_get_text(value),"Unavailable"));
 state.moonraker_ok=true;strcpy(state.printer_state,"shutdown");devices_refresh_timer_cb(s_devices->refresh_timer);assert(strstr(lv_label_get_text(banner),"Printer needs attention"));assert(!strcmp(lv_label_get_text(value),"Unavailable"));
 strcpy(state.printer_state,"printing");ui_devices_live_values_update();assert(strstr(lv_label_get_text(value),"205.0"));
-strcpy(state.printer_state,"ready");
+ strcpy(state.printer_state,"ready");
+ status.generation++;
+ ui_devices_live_values_update();assert(!strcmp(lv_label_get_text(value),"Unavailable"));
+ devices_refresh_timer_cb(s_devices->refresh_timer);
+ assert(strstr(lv_label_get_text(value),"205.0"));
 owner_generation++;ui_devices_live_values_update();assert(!strcmp(lv_label_get_text(value),"Unavailable"));
 devices_refresh_timer_cb(s_devices->refresh_timer);assert(lv_obj_has_flag(s_devices->rows[0].card,LV_OBJ_FLAG_HIDDEN));assert(s_devices->empty);
 if(density==1&&large){snapshot(theme,"devices");}status.stored_count=0;status.generation++;ui_devices_catalog_view_refresh();lv_obj_update_layout(root);assert(s_devices->empty);inside(s_devices->empty,s_devices->list);ui_devices_catalog_view_close();assert(!s_devices->refresh_timer&&!s_devices->root);lv_obj_delete(root);
@@ -107,6 +115,20 @@ for(unsigned i=0;i<lv_obj_get_child_count(header);i++){
 inside(graphs,lv_obj_get_parent(graphs));inside(endstops,lv_obj_get_parent(endstops));inside(graphs,root);inside(endstops,root);
 if(ui_theme_is_studio()){inside(graph_label,graphs);inside(endstop_label,endstops);single(graph_label,true);single(endstop_label,true);}
 assert(lv_obj_get_height(graphs)>=44&&lv_obj_get_height(endstops)>=44);unsigned before=graph_calls;tap(pointer,graphs);assert(graph_calls==before+1);before=endstop_calls;tap(pointer,endstops);assert(endstop_calls==before+1);
+before=graph_calls;
+lv_obj_add_state(graphs,LV_STATE_DISABLED);
+lv_obj_send_event(graphs,LV_EVENT_CLICKED,NULL);assert(graph_calls==before);
+lv_obj_remove_state(graphs,LV_STATE_DISABLED);
+before=endstop_calls;
+lv_obj_add_state(endstops,LV_STATE_DISABLED);
+lv_obj_send_event(endstops,LV_EVENT_CLICKED,NULL);assert(endstop_calls==before);
+lv_obj_remove_state(endstops,LV_STATE_DISABLED);
+lv_obj_t *foreign=lv_button_create(root);
+lv_obj_add_event_cb(foreign,devices_page_event_cb,LV_EVENT_CLICKED,(void *)(intptr_t)1);
+lv_obj_add_event_cb(foreign,devices_filter_event_cb,LV_EVENT_CLICKED,(void *)(intptr_t)DEVICE_FILTER_AIR);
+lv_obj_send_event(foreign,LV_EVENT_CLICKED,NULL);
+assert(!s_devices->page_index&&s_devices->filter==DEVICE_FILTER_ALL);
+lv_obj_delete(foreign);
 /* Use native pointer hit testing for categories and pagination, not only
  * synthetic LV_EVENT_CLICKED. Zero-count categories remain inspectable. */
 for(unsigned selected=0;selected<8;selected++){
@@ -177,6 +199,6 @@ ui_devices_hide();ui_devices_show(open_graphs);
 assert(s_devices->refresh_timer&&!strstr(lv_label_get_text(s_devices->banner_status),"Snapshot only"));
 ui_devices_hide();assert(timer_count()==timers);
 /* Live labels and their owner may also be retired independently. */
-root=lv_obj_create(lv_screen_active());value=lv_label_create(root);ui_devices_live_values_init(root);ui_devices_live_values_register(0,value,0);lv_obj_delete(value);ui_devices_live_values_update();lv_obj_delete(root);ui_devices_live_values_update();ui_devices_live_values_close();
+root=lv_obj_create(lv_screen_active());value=lv_label_create(root);ui_devices_live_values_init(root);ui_devices_live_values_register(0,value,0,status.generation);lv_obj_delete(value);ui_devices_live_values_update();lv_obj_delete(root);ui_devices_live_values_update();ui_devices_live_values_close();
 }
 s_devices=NULL;puts("PASS: Devices category counts, complete readings/bounds, native category and near-edge selection, checked theme colors, disabled Previous and Next/Previous routes, Graphs/Endstops pointer routes, offline/profile guards and teardown across five themes/densities/text sizes");return 0;}

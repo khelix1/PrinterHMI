@@ -29,8 +29,6 @@ uint32_t thumbnail_manager_request_revision(void);
 /* Display owner only: detach the published bytes and clear its raw descriptor. */
 uint8_t *thumbnail_manager_release_png(size_t *size);
 
-bool thumbnail_manager_force_refresh(void);
-void thumbnail_manager_set_force_refresh(bool force_refresh);
 
 void thumbnail_manager_url_encode(const char *in, char *out, size_t out_sz);
 

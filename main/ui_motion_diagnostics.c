@@ -406,7 +406,8 @@ static void render_drivers(bool live, const char *status_override)
     if (!s->snapshot.driver_count) {
         set_driver_options(s->snapshot.discovered ? "No TMC drivers reported" : "Waiting for drivers...");
         lv_obj_add_state(s->driver_selector, LV_STATE_DISABLED);
-        label_text(s->status, s->snapshot.discovered ? "No TMC drivers detected" : "Waiting for driver discovery");
+        label_text(s->status, !s->snapshot.discovered ? "Waiting for driver discovery" :
+            s->snapshot.drivers_truncated ? "No usable TMC driver names reported" : "No TMC drivers detected");
         ui_value_set_color(s->status, UI_TEXT_DIM, 0);
         label_text(s->body, "TMC diagnostics require drivers exposed by Klipper over UART or SPI.\nStandalone drivers do not report this data.");
         return;
@@ -420,20 +421,24 @@ static void render_drivers(bool live, const char *status_override)
     format_value(hold, sizeof(hold), driver->hold_valid, driver->hold_current, "A RMS");
     format_value(temperature, sizeof(temperature), driver->temperature_valid, driver->temperature, "C");
     const char *status = !driver->status_valid ? "No driver status sample" :
-        driver->fault ? "Driver fault reported" : driver->warning ? "Driver warning reported" : "No monitored fault flags reported";
+        driver->fault ? "Driver fault reported" : driver->warning ? "Driver warning reported" :
+        driver->status_incomplete ? "Driver status incomplete" : "No monitored fault flags reported";
     label_text(s->status, status);
     if (driver->fault) ui_value_set_color(s->status, ui_theme_get_active() == UI_THEME_CLASSIC ? UI_TEXT_ERROR : UI_DANGER_BRIGHT, 0);
-    else if (driver->warning) ui_value_set_color(s->status, UI_WARN, 0);
+    else if (driver->warning || driver->status_incomplete) ui_value_set_color(s->status, UI_WARN, 0);
     else if (driver->status_valid) ui_value_set_color(s->status, UI_OK_BRIGHT, 0);
     else ui_value_set_color(s->status, UI_TEXT_DIM, 0);
     snprintf(s->text, sizeof(s->text),
-        "Run current: %s\nHold current: %s\nDriver temperature: %s\n\n%s\n\n"
+        "Run current: %s\nHold current: %s\nDriver temperature: %s\n\n%s%s\n\n"
         "These are Klipper's last reported driver readings. Disabled drivers may have no status sample. "
         "Open-load flags can occur at low current or with motors disabled.%s",
         run, hold, temperature,
-        driver->status_valid ? (driver->flags[0] ? driver->flags : "No monitored warning/fault flags in the sample.") :
+        driver->status_valid ? (driver->flags[0] ? driver->flags :
+            driver->status_incomplete ? "Some monitored flags could not be read." :
+                                        "No monitored warning/fault flags in the sample.") :
             "Status unavailable: driver disabled, not yet sampled, or unsupported.",
-        s->snapshot.drivers_truncated ? " Additional drivers omitted (12 shown)." : "");
+        driver->status_incomplete && driver->flags[0] ? "\nSome monitored flags could not be read." : "",
+        s->snapshot.drivers_truncated ? " Some drivers were omitted." : "");
     label_text(s->body, s->text);
 }
 

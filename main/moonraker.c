@@ -1913,7 +1913,8 @@ bool moonraker_start_print_file(const char *host,
                                 const char *api_key,
                                 const char *filename,
                                 int *http_code,
-                                esp_err_t *err_out, bool *outcome_uncertain)
+                                esp_err_t *err_out, bool *outcome_uncertain,
+                                bool (*can_submit)(void *), void *context)
 {
     if (outcome_uncertain) *outcome_uncertain = false;
 #ifdef PRINTERHMI_DEMO_RUNTIME
@@ -1979,6 +1980,15 @@ bool moonraker_start_print_file(const char *host,
     }
 
     if (!network_activity_controller_try_begin_shared()) {
+        esp_http_client_cleanup(client);
+        if (err_out) *err_out = ESP_ERR_INVALID_STATE;
+        return false;
+    }
+
+    /* A queued request may outlive the printer/job that was reviewed. Check
+     * after building the client and taking the network slot, before the POST. */
+    if (can_submit && !can_submit(context)) {
+        network_activity_controller_end_shared();
         esp_http_client_cleanup(client);
         if (err_out) *err_out = ESP_ERR_INVALID_STATE;
         return false;

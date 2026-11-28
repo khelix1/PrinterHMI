@@ -310,12 +310,14 @@ bool moonraker_send_gcode_script(const char *host,
                                   int *http_code,
                                   esp_err_t *err_out);
 
+/* The optional guard runs after client setup, immediately before the live POST. */
 bool moonraker_start_print_file(const char *host,
                                 int port,
                                 const char *api_key,
                                 const char *filename,
                                 int *http_code,
-                                esp_err_t *err_out, bool *outcome_uncertain);
+                                esp_err_t *err_out, bool *outcome_uncertain,
+                                bool (*can_submit)(void *), void *context);
 
 
 bool moonraker_fetch_thumbnail_encoded(const char *host,

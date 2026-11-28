@@ -88,5 +88,9 @@ bool device_catalog_controller_get(
     size_t index,
     device_descriptor_t *output);
 
+/* Return the catalog revision from the same snapshot as the descriptor. */
+bool device_catalog_controller_get_with_generation(size_t index,
+    device_descriptor_t *output, uint32_t *generation);
+
 const char *device_catalog_kind_label(
     device_kind_t kind);

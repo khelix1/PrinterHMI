@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.3.199-dev] - 2026-11-28
+
+- Show missing or invalid Drybox readings as unavailable, including humidity outside its physical range.
+- Keep Drybox program status tied to printer telemetry. Track repeat requests per command and leave Stop available after a new program request.
+
+## [7.3.198-dev] - 2026-11-28
+
+- Match Macro and Favorites taps to the displayed name even during catalog refresh.
+- Guard Review and Run against disabled, removed, or unrelated controls.
+- Recheck printer readiness and macro availability before sending; keep the review open if sending is blocked.
+
 ## [7.3.197-dev] - 2026-11-27
 
 - Keep readings with the same TMC driver when rediscovery reorders the list, and discard readings for removed drivers.

@@ -4557,3 +4557,15 @@ and the status caption in Studio Dark and Operator with large text. Switch
 printers and reopen the dialog; the new printer starts with its own readings.
 Host checks cover rediscovery, invalid names and temperatures, and mixed
 valid and malformed fault flags.
+
+For Macros (v7.3.198-dev), use Studio Dark or Operator with large text.
+Open Macros, search for a known macro, and long-press it to toggle its
+favorite. Tap the same macro, edit a parameter with the keyboard, and
+tap Review. Disconnect before Run and verify the reviewed command stays
+visible. Reconnect and check readiness for the same printer, then switch
+printers and verify the old review cannot send.
+
+For Drybox (v7.3.199-dev), use Studio Dark or Operator with large text.
+Open Drybox and check that a missing sensor reads as unavailable while
+other readings remain visible. Confirm that the active program follows
+printer telemetry, and that Stop is available after a program request.

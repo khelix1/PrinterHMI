@@ -40,10 +40,15 @@ static bool send(const char*command){
  if(m==5)lv_obj_delete(s_page.panel);
  return accepted;
 }
-static void reset(void){ui_drybox_hide();setup();live.capabilities.discovered=true;live.capabilities.has_drybox_macros=true;s_sent_pending=false;live.drybox_active_program=live.drybox_selected_program=UI_DRYBOX_PROGRAM_PLA;live.heater_on=true;ui_drybox_set_callbacks(send,status);ui_drybox_show();assert(s_page.panel);}
+static void reset(void){ui_drybox_hide();setup();live.capabilities.discovered=true;live.capabilities.has_drybox_macros=true;s_sent_mask=0;live.drybox_active_program=live.drybox_selected_program=UI_DRYBOX_PROGRAM_PLA;live.heater_on=true;ui_drybox_set_callbacks(send,status);ui_drybox_show();assert(s_page.panel);}
 static void checks(void){
- reset();unsigned before=sends,nt=notes;accepted=false;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+1&&s_active_program==UI_DRYBOX_PROGRAM_PLA&&s_selected_program==UI_DRYBOX_PROGRAM_PLA&&notes==nt+1&&strstr(notice,"Previous program kept"));accepted=true;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2&&s_selected_program==UI_DRYBOX_PROGRAM_PETG&&s_active_program==UI_DRYBOX_PROGRAM_PLA);click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2);
+ reset();unsigned before=sends,nt=notes;accepted=false;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+1&&s_active_program==UI_DRYBOX_PROGRAM_PLA&&notes==nt+1&&strstr(notice,"Previous program kept"));accepted=true;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2&&s_active_program==UI_DRYBOX_PROGRAM_PLA);click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2);
  ui_drybox_hide();ui_drybox_show();click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2);click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+3&&!strcmp(sent,"DRY_STOP")&&s_active_program==UI_DRYBOX_PROGRAM_PLA);live.drybox_active_program=UI_DRYBOX_PROGRAM_NONE;live.heater_on=false;ui_drybox_refresh();assert(s_active_program==UI_DRYBOX_PROGRAM_NONE);
+ click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+3);
+ click(s_program_buttons[DRYBOX_PROGRAM_PLA]);assert(sends==before+4);
+ click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+5);
+ click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+5);
+ lv_tick_inc(5000);click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+6);
  for(unsigned m=1;m<=5;m++){reset();before=sends;nt=notes;mode=m;click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+1&&!s_drybox_dispatching);if(m==1)assert(notes==nt+1);else assert(notes==nt);if(m==2||m==5)assert(!s_page.panel&&!s_page_owner&&!s_program_buttons[1]);if(m==3){click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+1);}if(m==4){click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+2);}}
  reset();before=sends;live.live_data_ok=false;drybox_page_action("DRY_STOP",NULL);assert(sends==before);live.live_data_ok=true;generation++;drybox_page_action("DRY_STOP",NULL);assert(sends==before);ui_drybox_show();assert(s_drybox_owner==generation);click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+1);
  reset();lv_obj_delete(s_page.air_label);assert(!s_page.air_label);ui_drybox_refresh();lv_obj_delete(s_program_buttons[1]);assert(!s_program_buttons[1]);ui_drybox_refresh();lv_obj_delete(s_page.panel);assert(!s_page.panel&&!s_heater_dot&&!s_action_cb);ui_drybox_refresh();ui_drybox_show();assert(s_page.panel);
@@ -73,7 +78,7 @@ static bool macro_feedback_has(lv_obj_t *root,const char *text){
  return false;
 }
 static bool send(const char*command){sends++;snprintf(sent,sizeof(sent),"%s",command);unsigned m=mode;mode=0;if(m==1)run_macro_cb(NULL);if(m==2)close_confirm();if(m==3){ui_macros_hide();ui_macros_show(send);}if(m==4)generation++;return accepted;}
-void console_controller_add_command(const char*c){(void)c;unsigned m=log_mode;if(m!=5)log_mode=0;if(m==1)ui_macros_hide();if(m==2)generation++;if(m==3)s_command_callback=NULL;if(m==4)run_macro_cb(NULL);}
+void console_controller_add_command(const char*c){(void)c;unsigned m=log_mode;if(m!=5)log_mode=0;if(m==1)ui_macros_hide();if(m==2)generation++;if(m==3)s_command_callback=NULL;if(m==4)run_macro_cb(NULL);if(m==6)macro_present=false;}
 void console_controller_add(console_entry_type_t t,const char*f,...){(void)t;(void)f;if(log_mode==5){log_mode=0;ui_macros_hide();}}
 static void reset(void){macro_present=true;favorite_value=false;ui_macros_hide();setup();ui_macros_show(send);s_macros->accepted=false;click(s_macros->rows[0]);assert(s_confirm);lv_textarea_set_text(s_macros->parameter_fields[0],"42");review_macro_cb(NULL);assert(s_macros->reviewed);}
 static void review(void){click(s_macros->rows[0]);lv_textarea_set_text(s_macros->parameter_fields[0],"42");review_macro_cb(NULL);}
@@ -97,6 +102,21 @@ static void checks(void){
  /* Release-generated CLICKED must remain inert even if row identities rebound. */
  lv_obj_send_event(s_macros->rows[0],LV_EVENT_CLICKED,NULL);assert(!s_confirm);
  click(s_macros->rows[0]);assert(s_confirm);close_confirm();
+ lv_obj_t *row=s_macros->rows[0];
+ lv_label_set_text(lv_obj_get_child(row,1),"TEST_1");
+ click(row);assert(!s_confirm);
+ lv_obj_delete(s_macros->rows[0]);assert(!s_macros->rows[0]);
+ rebuild_macro_list();click(s_macros->rows[0]);assert(s_confirm);
+ lv_obj_t *foreign=lv_button_create(s_confirm);
+ lv_obj_add_event_cb(foreign,review_macro_cb,LV_EVENT_CLICKED,NULL);
+ lv_obj_send_event(foreign,LV_EVENT_CLICKED,NULL);assert(!s_macros->reviewed);
+ lv_obj_add_state(s_macros->review_action,LV_STATE_DISABLED);
+ lv_obj_send_event(s_macros->review_action,LV_EVENT_CLICKED,NULL);assert(!s_macros->reviewed);
+ close_confirm();
+ reset();unsigned before_recheck=sends;log_mode=6;
+ run_macro_cb(NULL);assert(sends==before_recheck&&s_confirm&&s_macros->reviewed);
+ assert(macro_feedback_has(s_confirm,"no longer available"));
+ macro_present=true;run_macro_cb(NULL);assert(sends==before_recheck+1&&!s_confirm);
  reset();close_confirm();unsigned before_favorites=catalog_generation;favorite_storage_ok=false;
  lv_obj_send_event(s_macros->rows[0],LV_EVENT_LONG_PRESSED,NULL);
  assert(catalog_generation==before_favorites&&strstr(lv_label_get_text(s_macros->status),"Favorite not changed"));

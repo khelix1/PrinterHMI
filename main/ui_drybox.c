@@ -17,11 +17,14 @@ static const char TAG[] = "ui_drybox";
 static ui_drybox_page_t s_page;
 static ui_drybox_command_cb_t s_command_cb;
 static ui_drybox_status_cb_t s_status_cb;
-static uint32_t s_drybox_owner, s_drybox_epoch, s_sent_owner, s_sent_at;
-static bool s_drybox_dispatching, s_sent_pending;
-static char s_sent_command[16];
-static ui_drybox_program_t s_selected_program =
-    UI_DRYBOX_PROGRAM_NONE;
+enum { DRYBOX_STOP_COMMAND = 4, DRYBOX_COMMAND_COUNT };
+static const char *const s_commands[DRYBOX_COMMAND_COUNT] = {
+    "DRY_PLA", "DRY_PETG", "DRY_HOLD", "DRY_RESUME", "DRY_STOP",
+};
+static uint32_t s_drybox_owner, s_drybox_epoch, s_sent_owner;
+static uint32_t s_sent_at[DRYBOX_COMMAND_COUNT];
+static unsigned s_sent_mask;
+static bool s_drybox_dispatching;
 static ui_drybox_program_t s_active_program =
     UI_DRYBOX_PROGRAM_NONE;
 
@@ -74,7 +77,7 @@ static const char *drybox_banner_text(void)
 }
 
 
-static void refresh_from_state(bool synchronize_programs)
+static void refresh_from_state(void)
 {
     if (!s_page.panel) {
         return;
@@ -84,13 +87,8 @@ static void refresh_from_state(bool synchronize_programs)
     moonraker_state_snapshot(&state);
 
     bool same = s_drybox_owner == moonraker_config_generation();
-    if (!same) { s_selected_program = s_active_program = UI_DRYBOX_PROGRAM_NONE; }
-    else if (synchronize_programs) {
-        s_selected_program =
-            (ui_drybox_program_t)state.drybox_selected_program;
-        s_active_program =
-            (ui_drybox_program_t)state.drybox_active_program;
-    }
+    s_active_program = same ? (ui_drybox_program_t)state.drybox_active_program :
+                              UI_DRYBOX_PROGRAM_NONE;
 
     ui_drybox_page_state_t page_state = {
         .banner_text = same ? drybox_banner_text_from_state(&state) : "DRYBOX OFFLINE / PRINTER CHANGED",
@@ -115,29 +113,33 @@ static void drybox_page_action(
         s_drybox_owner != moonraker_config_generation()) return;
     if (event && lv_event_get_code(event) != LV_EVENT_CLICKED) return;
     if (!strcmp(command,"DRY_STATUS")) { if(s_status_cb)s_status_cb(event);return; }
-    const char *owned_command = !strcmp(command,"DRY_PLA") ? "DRY_PLA" :
-        !strcmp(command,"DRY_PETG") ? "DRY_PETG" : !strcmp(command,"DRY_HOLD") ? "DRY_HOLD" :
-        !strcmp(command,"DRY_RESUME") ? "DRY_RESUME" : !strcmp(command,"DRY_STOP") ? "DRY_STOP" : NULL;
-    if (!owned_command || !s_command_cb) return;
-    moonraker_state_t live;moonraker_state_snapshot(&live);
-    const char *reason=printer_connection_reason(&live);
-    if(reason[0]){ui_toast_show(UI_STATUS_DANGER,"DRYBOX",reason);return;}
-    if(s_sent_pending && s_sent_owner==s_drybox_owner && !strcmp(s_sent_command,owned_command) &&
-        lv_tick_elaps(s_sent_at)<5000){ui_toast_show(UI_STATUS_INFO,"DRYBOX","Command already sent. Check printer before repeating.");return;}
+    unsigned action = 0;
+    while (action < DRYBOX_COMMAND_COUNT && strcmp(command, s_commands[action])) ++action;
+    if (action == DRYBOX_COMMAND_COUNT || !s_command_cb) return;
     uint32_t owner=s_drybox_owner,epoch=s_drybox_epoch;
     lv_obj_t *panel=s_page.panel;
+    moonraker_state_t live;moonraker_state_snapshot(&live);
+    if (s_page.panel != panel || epoch != s_drybox_epoch || owner != moonraker_config_generation()) return;
+    const char *reason=printer_connection_reason(&live);
+    if(reason[0]){ui_toast_show(UI_STATUS_DANGER,"DRYBOX",reason);return;}
+    if (s_sent_owner == owner && (s_sent_mask & (1U << action)) && lv_tick_elaps(s_sent_at[action]) < 5000) {
+        ui_toast_show(UI_STATUS_INFO,"DRYBOX","Command already sent. Check printer before repeating.");
+        return;
+    }
     ui_drybox_command_cb_t send=s_command_cb;
     s_drybox_dispatching=true;
-    bool accepted=send(owned_command);
+    bool accepted=send(s_commands[action]);
     s_drybox_dispatching=false;
-    if(accepted){s_sent_pending=true;s_sent_owner=owner;s_sent_at=lv_tick_get();snprintf(s_sent_command,sizeof(s_sent_command),"%s",owned_command);}
-    if(!s_page.panel || s_page.panel!=panel || epoch!=s_drybox_epoch || owner!=moonraker_config_generation())return;
-    if(accepted){
-        if(!strcmp(owned_command,"DRY_PLA"))s_selected_program=UI_DRYBOX_PROGRAM_PLA;
-        else if(!strcmp(owned_command,"DRY_PETG"))s_selected_program=UI_DRYBOX_PROGRAM_PETG;
-        /* Active program and heater state are confirmed only by telemetry. */
+    if (accepted && owner == moonraker_config_generation()) {
+        if (s_sent_owner != owner) s_sent_mask = 0;
+        s_sent_owner = owner;
+        s_sent_mask |= 1U << action;
+        s_sent_at[action] = lv_tick_get();
+        /* A new program request must leave Stop available immediately. */
+        if (action != DRYBOX_STOP_COMMAND) s_sent_mask &= ~(1U << DRYBOX_STOP_COMMAND);
     }
-    refresh_from_state(false);
+    if(!s_page.panel || s_page.panel!=panel || epoch!=s_drybox_epoch || owner!=moonraker_config_generation())return;
+    refresh_from_state();
     ui_toast_show(accepted?UI_STATUS_INFO:UI_STATUS_DANGER,"DRYBOX",
         accepted?"Command sent. Waiting for printer status.":"Send failed. Previous program kept; check connection and retry.");
 }
@@ -169,7 +171,7 @@ void ui_drybox_show(void)
         return;
     }
 
-    refresh_from_state(true);
+    refresh_from_state();
 }
 
 
@@ -184,5 +186,5 @@ void ui_drybox_hide(void)
 
 void ui_drybox_refresh(void)
 {
-    refresh_from_state(true);
+    refresh_from_state();
 }

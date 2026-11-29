@@ -31,7 +31,7 @@ typedef struct {
     lv_obj_t *list;
     lv_obj_t *status;
     lv_obj_t *confirm;
-    lv_obj_t *run_action;
+    lv_obj_t *run_action, *review_action;
     lv_obj_t *search_label, *clear_action, *editor, *editor_value, *editor_target;
     lv_obj_t *parameter_fields[MACRO_PARAMETER_MAX + MACRO_PARAMETER_EXTRA];
     lv_obj_t *parameter_names[MACRO_PARAMETER_EXTRA];
@@ -137,6 +137,7 @@ static void close_confirm(void)
     lv_obj_t *popup = s_confirm;
     s_confirm = NULL;
     s_macros->run_action = NULL;
+    s_macros->review_action = NULL;
     s_macros->reviewed = false;
     s_macros->pending_owner = 0;
     memset(s_macros->parameter_fields, 0, sizeof(s_macros->parameter_fields));
@@ -220,6 +221,13 @@ static const char *reviewed_macro_reason(void)
         "The reviewed macro is no longer available. Cancel and select a detected macro again.";
 }
 
+static bool macro_action_clicked(lv_event_t *event, lv_obj_t *action)
+{
+    return action && !lv_obj_has_state(action, LV_STATE_DISABLED) &&
+        (!event || (lv_event_get_code(event) == LV_EVENT_CLICKED &&
+         lv_event_get_target_obj(event) == action && lv_event_get_current_target_obj(event) == action));
+}
+
 static void run_macro_cb(lv_event_t *event)
 {
     if(event && lv_event_get_code(event)!=LV_EVENT_CLICKED)return;
@@ -228,7 +236,7 @@ static void run_macro_cb(lv_event_t *event)
         return;
     }
 
-    if(event && lv_event_get_target_obj(event)!=s_macros->run_action)return;
+    if (!macro_action_clicked(event, s_macros->run_action)) return;
     const char *reason = reviewed_macro_reason();
     if (reason[0]) {
         macro_feedback(UI_STATUS_DANGER, "Macro not sent", reason);
@@ -245,6 +253,13 @@ static void run_macro_cb(lv_event_t *event)
     s_macro_dispatching = true;
     console_controller_add_command(command);
     if(epoch!=s_macro_epoch || !s_root || s_confirm!=popup || owner!=moonraker_config_generation()){s_macro_dispatching=false;return;}
+    reason = reviewed_macro_reason();
+    if(epoch!=s_macro_epoch || !s_root || s_confirm!=popup || owner!=moonraker_config_generation()){s_macro_dispatching=false;return;}
+    if (reason[0] || !macro_action_clicked(NULL, s_macros->run_action)) {
+        s_macro_dispatching = false;
+        if (reason[0]) macro_feedback(UI_STATUS_WARNING, "Macro not sent", reason);
+        return;
+    }
 
     bool sent = send && send(command);
     if(sent){s_macros->accepted=true;s_macros->accepted_owner=owner;s_macros->accepted_at=lv_tick_get();snprintf(s_macros->accepted_command,sizeof(s_macros->accepted_command),"%s",command);}
@@ -263,17 +278,38 @@ static void run_macro_cb(lv_event_t *event)
 
 static void rebuild_macro_list(void);
 
+static bool macro_row_name(lv_event_t *event, char *name, size_t size)
+{
+    lv_obj_t *row = lv_event_get_target_obj(event);
+    if (row != lv_event_get_current_target_obj(event)) return false;
+    size_t i = 0;
+    while (i < MACRO_CONTROLLER_MAX_MACROS && s_macros->rows[i] != row) ++i;
+    if (i == MACRO_CONTROLLER_MAX_MACROS || lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN) ||
+        lv_obj_has_state(row, LV_STATE_DISABLED)) return false;
+
+    uintptr_t encoded = (uintptr_t)lv_obj_get_user_data(row);
+    lv_obj_t *label = lv_obj_get_child(row, 1);
+    macro_controller_status_t status;
+    macro_controller_status(&status);
+    if (!encoded || !label || !lv_obj_check_type(label, &lv_label_class) ||
+        status.generation != s_rendered_generation ||
+        !macro_controller_get((size_t)(encoded - 1), name, size) ||
+        strcmp(name, lv_label_get_text(label))) {
+        rebuild_macro_list();
+        return false;
+    }
+    macro_controller_status(&status);
+    return status.generation == s_rendered_generation &&
+        s_macros->root_owner == moonraker_config_generation();
+}
+
 static void macro_favorite_cb(lv_event_t *event)
 {
     if (!event || lv_event_get_code(event) != LV_EVENT_LONG_PRESSED ||
         !s_macros || !s_root || !s_refresh_timer || s_macro_dispatching || s_confirm ||
         s_macros->root_owner != moonraker_config_generation()) return;
-    uintptr_t encoded = (uintptr_t)lv_obj_get_user_data(lv_event_get_target(event));
-    macro_controller_status_t status;
-    macro_controller_status(&status);
-    if (!encoded || status.generation != s_rendered_generation) { rebuild_macro_list(); return; }
     char name[MACRO_CONTROLLER_NAME_MAX];
-    if (!macro_controller_get((size_t)(encoded - 1), name, sizeof(name))) return;
+    if (!macro_row_name(event, name, sizeof(name))) return;
     bool favorite = !macro_controller_is_favorite(name);
     if (!macro_controller_set_favorite(name, favorite)) {
         macro_feedback(UI_STATUS_WARNING, "Favorite not changed",
@@ -345,8 +381,13 @@ static lv_obj_t *macro_dialog(const char *text, lv_obj_t **body)
     return popup;
 }
 
-static void macro_run_deleted(lv_event_t *event){
-    if(s_macros && s_macros->run_action==lv_event_get_target_obj(event))s_macros->run_action=NULL;
+static void macro_action_deleted(lv_event_t *event){
+    if (!s_macros) return;
+    lv_obj_t *target = lv_event_get_target_obj(event);
+    if (s_macros->run_action == target) s_macros->run_action = NULL;
+    if (s_macros->review_action == target) s_macros->review_action = NULL;
+    for (size_t i = 0; i < MACRO_CONTROLLER_MAX_MACROS; ++i)
+        if (s_macros->rows[i] == target) s_macros->rows[i] = NULL;
 }
 static void macro_run_availability(void){
     if(!s_macros || !s_macros->run_action)return;
@@ -438,8 +479,8 @@ static void clear_search_cb(lv_event_t *event)
 
 static void review_macro_cb(lv_event_t *event)
 {
-    (void)event;
     if (!s_macros || !s_root || !s_confirm || s_macros->reviewed || s_macro_dispatching) return;
+    if (!macro_action_clicked(event, s_macros->review_action)) return;
     if (s_macros->pending_owner != moonraker_config_generation()) {
         macro_feedback(UI_STATUS_WARNING,"Printer changed","Cancel and reopen the macro.");
         return;
@@ -469,6 +510,7 @@ static void review_macro_cb(lv_event_t *event)
     ++s_macro_epoch;
     lv_obj_t *old = s_confirm;
     s_confirm = NULL;
+    s_macros->review_action = NULL;
     memset(s_macros->parameter_fields, 0, sizeof(s_macros->parameter_fields));
     memset(s_macros->parameter_names, 0, sizeof(s_macros->parameter_names));
     uint32_t epoch=s_macro_epoch,owner=s_macros->pending_owner;
@@ -483,7 +525,8 @@ static void review_macro_cb(lv_event_t *event)
     ui_apply_custom_label_style(command,UI_FONT_BODY,UI_TEXT_BRIGHT);
     lv_obj_set_style_text_line_space(command,4,0);
     s_macros->run_action=macro_actions(s_confirm, LV_SYMBOL_PLAY " Run", close_confirm_cb, run_macro_cb);
-    lv_obj_add_event_cb(s_macros->run_action,macro_run_deleted,LV_EVENT_DELETE,NULL);
+    if (s_macros->run_action)
+        lv_obj_add_event_cb(s_macros->run_action,macro_action_deleted,LV_EVENT_DELETE,NULL);
     macro_run_availability();
 }
 
@@ -491,12 +534,12 @@ static void macro_button_cb(lv_event_t *event)
 {
     if (!event || lv_event_get_code(event)!=LV_EVENT_SHORT_CLICKED || !s_macros || !s_root || !s_refresh_timer || s_macro_dispatching || s_macros->root_owner!=moonraker_config_generation()) return;
     if (s_confirm) { lv_obj_move_foreground(s_confirm); if(s_macros->editor)lv_obj_move_foreground(s_macros->editor); return; }
-    uintptr_t encoded = (uintptr_t)lv_obj_get_user_data(lv_event_get_target(event));
-    macro_controller_status_t status;
-    macro_controller_status(&status);
-    if (!encoded || status.generation != s_rendered_generation) { rebuild_macro_list(); return; }
-    if (!macro_controller_get((size_t)(encoded - 1), s_pending_macro, sizeof(s_pending_macro))) return;
+    char name[MACRO_CONTROLLER_NAME_MAX];
+    if (!macro_row_name(event, name, sizeof(name))) return;
+    uint32_t owner = s_macros->root_owner, epoch = s_macro_epoch;
     close_editor();
+    if (s_macro_epoch != epoch + 1 || !s_root || owner != moonraker_config_generation()) return;
+    snprintf(s_pending_macro, sizeof(s_pending_macro), "%s", name);
     s_macros->reviewed = false;
     s_macros->pending_owner = moonraker_config_generation();
     macro_controller_parameters(s_pending_macro, &s_macros->parameters);
@@ -534,7 +577,9 @@ static void macro_button_cb(lv_event_t *event)
         lv_obj_add_event_cb(value, field_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_add_event_cb(value,macro_field_deleted,LV_EVENT_DELETE,NULL);
     }
-    macro_actions(s_confirm, "Review", close_confirm_cb, review_macro_cb);
+    s_macros->review_action = macro_actions(s_confirm, "Review", close_confirm_cb, review_macro_cb);
+    if (s_macros->review_action)
+        lv_obj_add_event_cb(s_macros->review_action, macro_action_deleted, LV_EVENT_DELETE, NULL);
 }
 
 
@@ -649,6 +694,7 @@ static void rebuild_macro_list(void)
             s_macros->rows[displayed] = button;
             lv_obj_add_event_cb(button, macro_button_cb, LV_EVENT_SHORT_CLICKED, NULL);
             lv_obj_add_event_cb(button, macro_favorite_cb, LV_EVENT_LONG_PRESSED, NULL);
+            lv_obj_add_event_cb(button, macro_action_deleted, LV_EVENT_DELETE, NULL);
         }
         lv_obj_remove_flag(button, LV_OBJ_FLAG_HIDDEN);
         if (!s_refresh_timer) lv_obj_add_state(button, LV_STATE_DISABLED);
@@ -656,8 +702,10 @@ static void rebuild_macro_list(void)
         lv_obj_t *icon = lv_obj_get_child(button, 0);
         lv_obj_t *label = lv_obj_get_child(button, 1);
         const char *symbol = favorite ? LV_SYMBOL_OK : LV_SYMBOL_PLAY;
-        if (strcmp(lv_label_get_text(icon), symbol)) lv_label_set_text(icon, symbol);
-        if (strcmp(lv_label_get_text(label), name)) lv_label_set_text(label, name);
+        if (icon && lv_obj_check_type(icon, &lv_label_class) && strcmp(lv_label_get_text(icon), symbol))
+            lv_label_set_text(icon, symbol);
+        if (label && lv_obj_check_type(label, &lv_label_class) && strcmp(lv_label_get_text(label), name))
+            lv_label_set_text(label, name);
         lv_obj_set_height(button, LV_SIZE_CONTENT);
         lv_obj_set_style_min_height(button, 56, 0);
         lv_obj_set_style_pad_ver(button, 12, 0);

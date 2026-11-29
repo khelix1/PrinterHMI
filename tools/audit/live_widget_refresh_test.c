@@ -68,8 +68,12 @@ int main(void){
    }
    s.banner_text="READY";s.active_program=UI_DRYBOX_PROGRAM_PETG;s.heater_on=false;s.fan_speed=0;s.heater_target=0;
    ui_drybox_page_refresh(&p,&s);color(p.humidity_label,UI_ACCENT_CYAN);same(s_program_status_label,"PETG active");same(p.heater_label,"Off");same(p.fan_label,"0 %");color(p.target_label,UI_TEXT_DIM);
-   const float humidity[]={9,10,25,40,120,-4};const char *conditions[]={"Very dry","Ideal","Moderate","High","High","Very dry"};
-   for(unsigned i=0;i<6;i++){s.humidity=humidity[i];ui_drybox_page_refresh(&p,&s);same(s_humidity_condition_label,conditions[i]);assert(lv_bar_get_value(s_humidity_bar)==(i==4?100:i==5?0:(int)humidity[i]));}
+    const float humidity[]={9,10,25,40,100,120,-4,NAN};const char *conditions[]={"Very dry","Ideal","Moderate","High","High","No data","No data","No data"};
+    for(unsigned i=0;i<8;i++){s.humidity=humidity[i];ui_drybox_page_refresh(&p,&s);same(s_humidity_condition_label,conditions[i]);assert(lv_bar_get_value(s_humidity_bar)==(i<5?(int)humidity[i]:0));}
+    s.air_temp=-999;s.center_temp=-5;s.heater_target=NAN;s.fan_speed=INFINITY;
+    ui_drybox_page_refresh(&p,&s);
+    same(p.air_label,"--.- C");same(p.center_label,"-5.0 C");same(p.humidity_label,"--.-");
+    same(p.target_label,"-- C");same(p.heater_label,"Unavailable");same(p.fan_label,"-- %");
    ui_drybox_page_cleanup(&p);assert(!p.panel && !s_humidity_bar && !s_program_buttons[DRYBOX_PROGRAM_PLA]);
    snapshot=(moonraker_state_t){.moonraker_ok=true,.live_data_ok=true};strcpy(snapshot.printer_state,"ready");
    lv_obj_t *owner=lv_obj_create(lv_screen_active());ui_devices_live_values_init(owner);

@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #include "ui_page_title.h"
 #include "ui_theme.h"
@@ -253,7 +254,11 @@ static void set_humidity_presentation(float humidity)
     const char *condition = "Ideal";
     lv_color_t color = UI_ACCENT_CYAN;
 
-    if (humidity < 10.0f) {
+    bool valid = isfinite(humidity) && humidity >= 0 && humidity <= 100;
+    if (!valid) {
+        condition = "No data";
+        color = UI_TEXT_DIM;
+    } else if (humidity < 10.0f) {
         condition = "Very dry";
         color = UI_ACCENT_INFO;
     } else if (humidity < 25.0f) {
@@ -278,13 +283,7 @@ static void set_humidity_presentation(float humidity)
     }
 
     if (s_humidity_bar) {
-        int value = (int)humidity;
-
-        if (value < 0) {
-            value = 0;
-        } else if (value > 100) {
-            value = 100;
-        }
+        int value = valid ? (int)humidity : 0;
 
         ui_value_set_bar(
             s_humidity_bar,
@@ -374,7 +373,8 @@ static void drybox_button_event_cb(lv_event_t *event)
     static const char *const commands[] = {"DRY_PLA","DRY_PETG","DRY_HOLD","DRY_RESUME","DRY_STOP"};
     for (size_t i=0;i<5;++i) {
         lv_obj_t *button=s_program_buttons[i+1];
-        if (button && lv_event_get_target_obj(event)==button && !lv_obj_has_state(button,LV_STATE_DISABLED)) {
+        if (button && lv_event_get_target_obj(event)==button &&
+            lv_event_get_current_target_obj(event)==button && !lv_obj_has_state(button,LV_STATE_DISABLED)) {
             s_action_cb(commands[i],event);return;
         }
     }
@@ -1030,6 +1030,7 @@ void ui_drybox_page_refresh(
         return;
     }
 
+    bool humidity_valid = isfinite(state->humidity) && state->humidity >= 0 && state->humidity <= 100;
     if (page->humidity_label) {
         snprintf(
             buffer,
@@ -1039,16 +1040,17 @@ void ui_drybox_page_refresh(
 
         ui_value_set_text(
             page->humidity_label,
-            buffer);
+            humidity_valid ? buffer : "--.-");
         if(ui_theme_is_studio()) {
             lv_obj_set_style_text_font(page->humidity_label, state->humidity>=100 ? &ui_studio_font_64 : &ui_studio_font_96,0);
         }
-        set_label_color(page->humidity_label, UI_ACCENT_CYAN);
+        set_label_color(page->humidity_label, humidity_valid ? UI_ACCENT_CYAN : UI_TEXT_DIM);
     }
 
     set_humidity_presentation(state->humidity);
 
     if (page->air_label) {
+        bool valid = isfinite(state->air_temp) && state->air_temp >= -273.15;
         snprintf(
             buffer,
             sizeof(buffer),
@@ -1057,14 +1059,15 @@ void ui_drybox_page_refresh(
 
         ui_value_set_text(
             page->air_label,
-            buffer);
+            valid ? buffer : "--.- C");
 
         set_label_color(
             page->air_label,
-            UI_TEXT_BRIGHT);
+            valid ? UI_TEXT_BRIGHT : UI_TEXT_DIM);
     }
 
     if (page->center_label) {
+        bool valid = isfinite(state->center_temp) && state->center_temp >= -273.15;
         snprintf(
             buffer,
             sizeof(buffer),
@@ -1073,13 +1076,14 @@ void ui_drybox_page_refresh(
 
         ui_value_set_text(
             page->center_label,
-            buffer);
+            valid ? buffer : "--.- C");
 
         set_label_color(
             page->center_label,
-            UI_TEXT_BRIGHT);
+            valid ? UI_TEXT_BRIGHT : UI_TEXT_DIM);
     }
 
+    bool target_valid = isfinite(state->heater_target) && state->heater_target >= 0;
     if (page->target_label) {
         snprintf(
             buffer,
@@ -1089,11 +1093,11 @@ void ui_drybox_page_refresh(
 
         ui_value_set_text(
             page->target_label,
-            buffer);
+            target_valid ? buffer : "-- C");
 
         set_label_color(
             page->target_label,
-            state->heater_target > 0.0f
+            target_valid && state->heater_target > 0.0f
                 ? UI_WARN
                 : UI_TEXT_DIM);
     }
@@ -1101,7 +1105,7 @@ void ui_drybox_page_refresh(
     if (page->heater_label) {
         ui_value_set_text(
             page->heater_label,
-            state->heater_on ? ui_text("Heating") : ui_text("Off"));
+            state->heater_on ? ui_text("Heating") : ui_text(target_valid ? "Off" : "Unavailable"));
 
         set_label_color(
             page->heater_label,
@@ -1125,6 +1129,7 @@ void ui_drybox_page_refresh(
             state->heater_on ? 100 : 0);
     }
 
+    bool fan_valid = isfinite(state->fan_speed) && state->fan_speed >= 0 && state->fan_speed <= 100;
     if (page->fan_label) {
         snprintf(
             buffer,
@@ -1134,11 +1139,11 @@ void ui_drybox_page_refresh(
 
         ui_value_set_text(
             page->fan_label,
-            buffer);
+            fan_valid ? buffer : "-- %");
 
         set_label_color(
             page->fan_label,
-            state->fan_speed > 0.0f
+            fan_valid && state->fan_speed > 0.0f
                 ? UI_ACCENT_INFO
                 : UI_TEXT_DIM);
     }
@@ -1146,7 +1151,7 @@ void ui_drybox_page_refresh(
     if (s_fan_dot) {
         ui_value_set_bg_color(
             s_fan_dot,
-            state->fan_speed > 0.0f
+            fan_valid && state->fan_speed > 0.0f
                 ? UI_ACCENT_INFO
                 : UI_TEXT_DIM,
             0);

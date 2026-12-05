@@ -5,11 +5,16 @@ import argparse
 import concurrent.futures
 import subprocess
 import tempfile
+
+from host_audit import compile_lvgl_source, sanitizer_flags
 root=Path(__file__).resolve().parents[2]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--lvgl-dir",type=Path)
 parser.add_argument("--lvgl-lib",type=Path,help="Optional host LVGL archive built with these font/stdlib flags")
+parser.add_argument("--sanitize",action="store_true",help="Build the fixture and LVGL with ASan/UBSan")
 args=parser.parse_args()
+sanitizers=sanitizer_flags(parser,args)
+link_flags=["-no-pie"] if sanitizers else []
 candidates=[args.lvgl_dir] if args.lvgl_dir else list((root/"managed_components").glob("*lvgl*"))
 lvgl=next((p for p in candidates if p and (p/"src/core/lv_obj.c").is_file()),None)
 if lvgl is None:parser.error("LVGL sources not found; supply --lvgl-dir")
@@ -38,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="files-load-") as directory:
     if library is None:
         def compile_source(p):
             obj=tmp/(p.relative_to(lvgl).as_posix().replace("/","_")+".o")
-            subprocess.run(["cc","-std=c11","-O1","-ffunction-sections","-fdata-sections",*flags,"-I",str(lvgl),"-c",str(p),"-o",str(obj)],check=True,capture_output=True)
+            compile_lvgl_source(["cc","-std=c11","-O1","-ffunction-sections","-fdata-sections",*sanitizers,*flags,"-I",str(lvgl),"-c",str(p),"-o",str(obj)])
             return str(obj)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             objects=list(pool.map(compile_source,(lvgl/"src").rglob("*.c")))
@@ -46,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix="files-load-") as directory:
         subprocess.run(["ar","rcs",str(library),*objects],check=True)
     sources=[]
     executable=tmp/"files_load_worker"
-    subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wrestrict","-ffunction-sections","-fdata-sections",*flags,
+    subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wrestrict","-ffunction-sections","-fdata-sections",*sanitizers,*link_flags,*flags,
                     "-I",str(tmp),"-I",str(lvgl),"-I",str(lvgl/"src"),"-I",str(root/"main"),
                     str(root/"tools/audit/files_load_worker_test.c"),*[str(root/"main"/p) for p in sources],
                     str(library),"-Wl,--gc-sections","-lm","-o",str(executable)],check=True)

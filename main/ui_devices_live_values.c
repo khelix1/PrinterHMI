@@ -303,7 +303,7 @@ void ui_devices_live_values_update(void)
                 value,
                 sizeof(value))) {
             text = value;
-        } else if (device.live_value_valid) {
+        } else if (device.live_value_valid && strcmp(device.object_name, "temperature_sensor drybox_center") != 0) {
             text = device.live_value;
         } else {
             bool expects_live_value =

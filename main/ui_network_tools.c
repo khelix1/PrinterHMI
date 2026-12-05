@@ -21,11 +21,21 @@ static lv_obj_t *s_wifi_selected_btn = NULL;
 static lv_obj_t *s_wifi_password_popup = NULL;
 static lv_obj_t *s_wifi_password_textarea = NULL;
 static lv_obj_t *s_wifi_password_status = NULL;
+static lv_obj_t *s_wifi_password_keyboard;
+static lv_obj_t *s_wifi_password_connect;
 static lv_event_cb_t s_wifi_password_save;
 static bool s_wifi_password_dispatching;
 static void owned_password_save(lv_event_t *event)
 {
     if (!s_wifi_password_popup || !s_wifi_password_textarea || !s_wifi_password_save || s_wifi_password_dispatching) return;
+    if (event) {
+        lv_obj_t *target = lv_event_get_target_obj(event);
+        lv_event_code_t code = lv_event_get_code(event);
+        if (!target || target != lv_event_get_current_target_obj(event) ||
+            !((code == LV_EVENT_CLICKED && target == s_wifi_password_connect) ||
+              (code == LV_EVENT_READY && target == s_wifi_password_keyboard)) ||
+            lv_obj_has_state(target, LV_STATE_DISABLED)) return;
+    }
     if (strlen(lv_textarea_get_text(s_wifi_password_textarea)) > 64) {
         ui_network_tools_wifi_password_set_status("Wi-Fi password is too long. Use at most 64 bytes.");
         return;
@@ -53,10 +63,13 @@ static void network_field_deleted(lv_event_t *event)
     if (owner->second && *owner->second == target) *owner->second = NULL;
     if (target == owner->keyboard) owner->keyboard = NULL;
     if (target == s_wifi_password_status) s_wifi_password_status = NULL;
+    if (target == s_wifi_password_keyboard) s_wifi_password_keyboard = NULL;
+    if (target == s_wifi_password_connect) s_wifi_password_connect = NULL;
     if (--owner->references == 0) free(owner);
 }
 static void network_field_own(network_form_owner_t *owner, lv_obj_t *field)
 {
+    if (!field) return;
     ++owner->references;
     lv_obj_add_event_cb(field, network_field_deleted, LV_EVENT_DELETE, owner);
 }
@@ -68,7 +81,10 @@ static void network_form_deleted(lv_event_t *event)
         if(owner->first)*owner->first=NULL;
         if(owner->second)*owner->second=NULL;
         if(owner->owned_scan){s_wifi_selected_btn=NULL;ui_network_tools_wifi_password_close_owned();}
-        if(owner->owned_password){s_wifi_password_status=NULL;s_wifi_password_save=NULL;}
+        if (owner->owned_password) {
+            s_wifi_password_status = s_wifi_password_keyboard = s_wifi_password_connect = NULL;
+            s_wifi_password_save = NULL;
+        }
     }
     if (--owner->references == 0) free(owner);
 }
@@ -84,7 +100,13 @@ static network_form_owner_t *network_form_own(lv_obj_t **popup,lv_obj_t **first,
 }
 void ui_network_tools_wifi_password_set_status(const char *status)
 {
-    if(s_wifi_password_status)ui_value_set_text(s_wifi_password_status,status?status:"");
+    lv_obj_t *label = s_wifi_password_status;
+    if (!label) return;
+    ui_value_set_text(label, status ? status : "");
+    if (label == s_wifi_password_status && status && status[0]) {
+        ui_value_set_color(label, UI_WARN, 0);
+        lv_obj_scroll_to_view(label, LV_ANIM_OFF);
+    }
 }
 static void wifi_row_deleted(lv_event_t *event){if(lv_event_get_target_obj(event)==s_wifi_selected_btn)s_wifi_selected_btn=NULL;free(lv_event_get_user_data(event));}
 
@@ -132,7 +154,7 @@ void ui_network_tools_wifi_password_copy_owned(
         password_buf_size);
 }
 
-void ui_network_tools_wifi_select_owned(
+bool ui_network_tools_wifi_select_owned(
     lv_obj_t *btn,
     const char *ssid,
     char *selected_ssid,
@@ -140,6 +162,12 @@ void ui_network_tools_wifi_select_owned(
     char *status_buf,
     size_t status_buf_size)
 {
+    if (!btn || !ssid || !ssid[0] || !selected_ssid || !selected_ssid_size ||
+        lv_obj_has_state(btn, LV_STATE_DISABLED) || s_wifi_password_dispatching) return false;
+    if (s_wifi_password_popup) {
+        lv_obj_move_foreground(s_wifi_password_popup);
+        return false;
+    }
     /* The inline Network page owns its rows and can delete them on rescan. */
     bool popup_row = btn && s_wifi_scan_list && lv_obj_get_parent(btn) == s_wifi_scan_list;
     ui_network_tools_select_wifi_ssid(
@@ -151,6 +179,7 @@ void ui_network_tools_wifi_select_owned(
         s_wifi_scan_status_label,
         status_buf,
         status_buf_size);
+    return true;
 }
 
 void ui_network_tools_wifi_scan_set_status(
@@ -210,6 +239,7 @@ void ui_network_tools_add_wifi_ssid_button(lv_obj_t *parent,const char *ssid,int
 void ui_network_tools_show_wifi_scan_popup(lv_obj_t **popup,lv_obj_t **status_label,lv_obj_t **list,const char *status_text,lv_event_cb_t close_cb)
 {
     if(!popup||!status_label||!list)return;
+    if (*popup && (!*status_label || !*list)) lv_obj_delete(*popup);
     if(*popup){lv_obj_move_foreground(*popup);if(*status_label)ui_value_set_text(*status_label,status_text?status_text:"");return;}
     *popup=ui_form_dialog("Wi-Fi networks",860,540,UI_POPUP_STANDARD);
     if(!*popup)return;
@@ -247,7 +277,10 @@ void ui_network_tools_close_wifi_password_popup(lv_obj_t **password_popup,
     lv_obj_t *popup=password_popup?*password_popup:NULL;
     if(password_popup)*password_popup=NULL;
     if(password_textarea)*password_textarea=NULL;
-    if(password_popup==&s_wifi_password_popup){s_wifi_password_status=NULL;s_wifi_password_save=NULL;}
+    if (password_popup == &s_wifi_password_popup) {
+        s_wifi_password_status = s_wifi_password_keyboard = s_wifi_password_connect = NULL;
+        s_wifi_password_save = NULL;
+    }
     if(popup)lv_obj_delete(popup);
 }
 
@@ -262,15 +295,20 @@ void ui_network_tools_show_wifi_password_popup_window(lv_obj_t **password_popup,
     ui_form_text(body,selected_ssid,UI_FONT_BODY_LARGE,UI_TEXT_BRIGHT);
     *password_textarea=ui_form_input(body,"Wi-Fi password; leave blank for an open network",NULL,true,64);
     lv_obj_t *status=ui_form_text(body,"Connect requests a network change. Connection status remains on Network.",UI_FONT_CAPTION,UI_TEXT_DIM);
-    if(password_popup==&s_wifi_password_popup)s_wifi_password_status=status;
     lv_obj_t *keyboard=ui_form_keyboard(*password_popup,*password_textarea,LV_KEYBOARD_MODE_TEXT_LOWER);
     owner->keyboard=keyboard;
     network_field_own(owner,*password_textarea);network_field_own(owner,keyboard);network_field_own(owner,status);
     ui_popup_keyboard_actions(keyboard,save_cb,close_cb);
     ui_form_action(*password_popup,UI_BUTTON_CANCEL,"Back",close_cb,NULL);
-    ui_form_action(*password_popup,UI_BUTTON_PRIMARY,"Connect",save_cb,NULL);
+    lv_obj_t *connect = ui_form_action(*password_popup,UI_BUTTON_PRIMARY,"Connect",save_cb,NULL);
+    if (owner->owned_password) {
+        s_wifi_password_status = status;
+        s_wifi_password_keyboard = keyboard;
+        s_wifi_password_connect = connect;
+        network_field_own(owner, connect);
+    }
     ui_form_finish(*password_popup);
-    lv_obj_scroll_to_view(*password_textarea,LV_ANIM_OFF);
+    ui_popup_focus_input(*password_textarea);
 }
 
 

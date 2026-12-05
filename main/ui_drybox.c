@@ -2,6 +2,9 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
+
+#include "ui_dashboard.h"
 
 #include "esp_log.h"
 
@@ -28,6 +31,44 @@ static bool s_drybox_dispatching;
 static ui_drybox_program_t s_active_program =
     UI_DRYBOX_PROGRAM_NONE;
 
+
+static bool snapshot_reading(char *out, size_t size, bool available, double value,
+                             double minimum, double maximum, int decimals)
+{
+    bool valid = available && isfinite(value) && value >= minimum && value <= maximum;
+    if (valid) snprintf(out, size, "%.*f", decimals, value);
+    else snprintf(out, size, "--");
+    return valid;
+}
+
+void ui_drybox_show_status(const char *tablet_ip)
+{
+    moonraker_state_t state;
+    moonraker_state_snapshot(&state);
+    const moonraker_capabilities_t *caps = &state.capabilities;
+    bool ready = !printer_connection_reason(&state)[0];
+    bool heater = ready && caps->has_drybox_heater;
+    char air[24], center[24], humidity[24], target[24], fan[24];
+    snapshot_reading(air, sizeof(air), ready && caps->has_drybox_environment_sensor,
+                     state.air_temp, -273.15, INT32_MAX, 1);
+    snapshot_reading(center, sizeof(center), ready && caps->has_drybox_center_sensor,
+                     state.chamber_temp, -273.15, INT32_MAX, 1);
+    snapshot_reading(humidity, sizeof(humidity), ready && caps->has_drybox_environment_sensor,
+                     state.humidity, 0, 100, 1);
+    bool target_valid = snapshot_reading(target, sizeof(target), heater, state.heater_target, 0, INT32_MAX, 1);
+    snapshot_reading(fan, sizeof(fan), ready && caps->has_drybox_fan, state.drybox_fan_speed, 0, 100, 0);
+
+    char body[384];
+    snprintf(body, sizeof(body),
+             "Air temp: %s C\nCenter temp: %s C\nHumidity: %s %%RH\n"
+             "Target temp: %s C\nFan: %s %%\nHeater: %s\n"
+             "Moonraker: %s\nKlipper: %s\nTablet IP: %s",
+             air, center, humidity, target, fan,
+             heater && state.heater_on ? "On" : target_valid ? "Off" : "--",
+             state.moonraker_ok ? "Connected" : "Offline",
+             ready ? "Ready" : "Unavailable", tablet_ip);
+    ui_dashboard_status_popup_show("Drybox status snapshot", body);
+}
 
 static const char *drybox_banner_text_from_state(
     const moonraker_state_t *state)

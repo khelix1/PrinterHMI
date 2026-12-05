@@ -30,6 +30,32 @@ static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*p){(void)a;(void)p;lv
 #include "ui_drybox.c"
 void ui_shell_raise_topbar(void){}
 void ui_shell_raise_nav(void){}
+static char snapshot_body[384];
+void ui_dashboard_status_popup_show(const char *title,const char *body)
+{
+ assert(!strcmp(title,"Drybox status snapshot"));
+ snprintf(snapshot_body,sizeof(snapshot_body),"%s",body);
+}
+static void check_status_snapshot(void)
+{
+ setup();
+ live.capabilities.has_drybox_environment_sensor=true;
+ live.capabilities.has_drybox_center_sensor=true;
+ live.capabilities.has_drybox_fan=true;
+ live.capabilities.has_drybox_heater=true;
+ live.chamber_temp=-5;live.air_temp=-999;live.humidity=NAN;live.drybox_fan_speed=101;
+ ui_drybox_show_status("192.0.2.7");
+ assert(strstr(snapshot_body,"Center temp: -5.0 C") && strstr(snapshot_body,"Air temp: -- C"));
+ assert(strstr(snapshot_body,"Humidity: --") && strstr(snapshot_body,"Fan: --"));
+ assert(strstr(snapshot_body,"Target temp: 0.0 C") && strstr(snapshot_body,"Heater: Off"));
+ assert(strstr(snapshot_body,"Klipper: Ready") && strstr(snapshot_body,"Tablet IP: 192.0.2.7"));
+ live.capabilities.has_drybox_heater=false;live.heater_on=true;
+ ui_drybox_show_status("--");assert(strstr(snapshot_body,"Heater: --"));
+ live.live_data_ok=false;ui_drybox_show_status("--");
+ assert(strstr(snapshot_body,"Center temp: --") && strstr(snapshot_body,"Moonraker: Connected"));
+ assert(strstr(snapshot_body,"Klipper: Unavailable") && strstr(snapshot_body,"Tablet IP: --"));
+ live.moonraker_ok=false;ui_drybox_show_status("--");assert(strstr(snapshot_body,"Moonraker: Offline"));
+}
 static void status(lv_event_t*event){(void)event;}
 static bool send(const char*command){
  sends++;snprintf(sent,sizeof(sent),"%s",command);unsigned m=mode;mode=0;
@@ -42,6 +68,7 @@ static bool send(const char*command){
 }
 static void reset(void){ui_drybox_hide();setup();live.capabilities.discovered=true;live.capabilities.has_drybox_macros=true;s_sent_mask=0;live.drybox_active_program=live.drybox_selected_program=UI_DRYBOX_PROGRAM_PLA;live.heater_on=true;ui_drybox_set_callbacks(send,status);ui_drybox_show();assert(s_page.panel);}
 static void checks(void){
+ check_status_snapshot();
  reset();unsigned before=sends,nt=notes;accepted=false;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+1&&s_active_program==UI_DRYBOX_PROGRAM_PLA&&notes==nt+1&&strstr(notice,"Previous program kept"));accepted=true;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2&&s_active_program==UI_DRYBOX_PROGRAM_PLA);click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2);
  ui_drybox_hide();ui_drybox_show();click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2);click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+3&&!strcmp(sent,"DRY_STOP")&&s_active_program==UI_DRYBOX_PROGRAM_PLA);live.drybox_active_program=UI_DRYBOX_PROGRAM_NONE;live.heater_on=false;ui_drybox_refresh();assert(s_active_program==UI_DRYBOX_PROGRAM_NONE);
  click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+3);

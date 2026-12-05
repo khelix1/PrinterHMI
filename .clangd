@@ -1,0 +1,11 @@
+CompileFlags:
+  CompilationDatabase: build-idf6-hosted3
+  # Keep the SDK defines and include paths, but use the ISA subset clangd understands.
+  Remove:
+    - -fstrict-volatile-bitfields
+    - -fno-tree-switch-conversion
+    - -fzero-init-padding-bits=*
+    - -fno-malloc-dce
+    - -march=*
+    - -mtune=esp-base
+  Add: [-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc]

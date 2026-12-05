@@ -17,6 +17,7 @@ uint32_t moonraker_config_generation(void){return generation;}
 void moonraker_filament_state_snapshot(moonraker_filament_state_t *o){*o=fixture;}
 static unsigned sends,invalidations;static char sent[128];
 static void send(const char *cmd){sends++;snprintf(sent,sizeof(sent),"%s",cmd);}
+static bool reject_send(const char *command){send(command);return false;}
 static void click(lv_obj_t *o){lv_obj_send_event(o,LV_EVENT_CLICKED,NULL);}
 static void invalidated(lv_event_t *e){(void)e;invalidations++;}
 static uint16_t raster[1024*600];static int width=1024;
@@ -32,6 +33,17 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
   if(!narrow&&density==1&&large){snapshot(theme,"sensors");}lv_refr_now(d);invalidations=0;for(int i=0;i<100;i++)refresh_filament_list(NULL);assert(!invalidations);
   unsigned before=sends;click(s_filament_toggle_buttons[0]);assert(sends==before+1&&strstr(sent,"SENSOR=long_sensor_name_for_filament_path_0 ENABLE=0"));assert(filament_request(s_filament_row_names[0],generation)>=0);click(s_filament_toggle_buttons[0]);assert(sends==before+1);fixture.sensors[0].enabled=false;refresh_filament_list(NULL);assert(filament_request(s_filament_row_names[0],generation)<0&&!strcmp(lv_label_get_text(s_filament_toggle_labels[0]),"Enable"));
   moonraker_filament_sensor_t swap=fixture.sensors[0];fixture.sensors[0]=fixture.sensors[1];fixture.sensors[1]=swap;refresh_filament_list(NULL);click(s_filament_toggle_buttons[0]);assert(strstr(sent,"SENSOR=long_sensor_name_for_filament_path_0 ENABLE=1"));lv_tick_inc(5000);refresh_filament_list(NULL);assert(filament_request(s_filament_row_names[0],generation)<0);
+  const char *timeout_text=lv_label_get_text(s_filament_status_labels[0]);
+  assert(strstr(timeout_text,"Disabled") && strstr(timeout_text,"Update unconfirmed"));
+  fixture.sensors[1].enabled=true;fixture.sensors[1].filament_detected=false;refresh_filament_list(NULL);
+  assert(strstr(lv_label_get_text(s_filament_status_labels[0]),"Runout"));
+  s_control_send=reject_send;click(s_filament_toggle_buttons[0]);s_control_send=NULL;
+  const char *failed_text=lv_label_get_text(s_filament_status_labels[0]);
+  assert(strstr(failed_text,"Runout") && strstr(failed_text,"Send failed"));
+  layout(s_filament_list_popup);
+  inside(s_filament_status_labels[0],lv_obj_get_parent(s_filament_status_labels[0]));
+  click(s_filament_toggle_buttons[0]);fixture.sensors[1].enabled=false;refresh_filament_list(NULL);
+  assert(!strcmp(lv_label_get_text(s_filament_status_labels[0]),"Disabled"));
   fixture.sensor_count=1;refresh_filament_list(NULL);assert(strstr(lv_label_get_text(s_filament_status_labels[0]),"Unavailable"));before=sends;click(s_filament_toggle_buttons[0]);assert(sends==before);generation++;refresh_filament_list(NULL);assert(strstr(lv_label_get_text(s_filament_status_labels[1]),"Printer changed"));click(s_filament_toggle_buttons[1]);assert(sends==before);click(lv_obj_get_child(lv_obj_get_child(s_filament_list_popup,-1),0));assert(!s_filament_list_popup&&!s_filament_refresh_timer&&!s_filament_row_count);
   char file[256];memset(file,'x',255);file[0]='j';file[1]='/';file[255]=0;char status[512];snprintf(status,sizeof(status),"Shared status details\nMoonraker: Connected\nFile: %s",file);ui_dashboard_status_popup_show("Status",status);assert(s_dashboard_status_popup);layout(s_dashboard_status_popup);lv_obj_t *body=lv_obj_get_child(s_dashboard_status_popup,1),*label=lv_obj_get_child(body,0);assert(strstr(lv_label_get_text(label),file));assert(strstr(lv_label_get_text(label),"Moonraker: Connected"));if(!narrow&&density==1&&large)snapshot(theme,"status");click(lv_obj_get_child(lv_obj_get_child(s_dashboard_status_popup,-1),0));assert(!s_dashboard_status_popup);
  }

@@ -2029,9 +2029,15 @@ static void refresh_filament_list(lv_timer_t *timer)
                 request = -1;
             }
         }
-        const char *status = reason[0] ? "Printer unavailable" : s_filament_feedback[i][0] ? s_filament_feedback[i] :
+        const char *status = reason[0] ? "Printer unavailable" :
             !sensor->enabled ? "Disabled" : !sensor->status_known ? "Checking" :
             sensor->filament_detected ? "Filament present" : "Runout";
+        char detail[128];
+        if (!reason[0] && s_filament_feedback[i][0]) {
+            snprintf(detail, sizeof(detail), "%s\n%.*s", status,
+                (int)sizeof(s_filament_feedback[i]) - 1, s_filament_feedback[i]);
+            status = detail;
+        }
         ui_value_set_text(s_filament_status_labels[i], status);
         ui_value_set_color(s_filament_status_labels[i], reason[0] || s_filament_feedback[i][0] ? UI_DANGER_BRIGHT :
             !sensor->enabled || !sensor->status_known ? UI_TEXT :

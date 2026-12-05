@@ -24,7 +24,10 @@ static size_t s_rendered_count = SIZE_MAX;
 static operator_event_t s_snapshot[OPERATOR_EVENT_LOG_CAPACITY];
 static uint32_t s_rendered_sequence = 0;
 static lv_obj_t *s_follow_button;
+static lv_obj_t *s_clear_button, *s_close_button;
+static lv_obj_t *s_clear_review, *s_clear_accept, *s_clear_cancel;
 static bool s_follow_live = true;
+static bool s_programmatic_scroll;
 
 
 static const char *event_level_text(
@@ -157,7 +160,9 @@ static void refresh_event_list(void)
     lv_obj_t *list=s_list;
     uint32_t epoch=s_history_epoch;
     size_t count;
-    if (!operator_event_log_snapshot(s_snapshot, s_rendered_count, s_rendered_sequence, &count) ||
+    size_t known_count = s_rendered_count;
+    if (lv_obj_get_child_count(list) != (known_count ? known_count : 1)) known_count = SIZE_MAX;
+    if (!operator_event_log_snapshot(s_snapshot, known_count, s_rendered_sequence, &count) ||
         !history_current(epoch,list)) goto finished;
 
     /* Find the previously newest row in the new ring. Everything shared
@@ -205,9 +210,13 @@ static void history_field_deleted(lv_event_t *event)
     lv_obj_t *target=lv_event_get_target_obj(event);
     if(target==s_list){s_list=NULL;if(s_refresh_timer)lv_timer_delete(s_refresh_timer);s_refresh_timer=NULL;}
     else if(target==s_follow_button)s_follow_button=NULL;
+    else if(target==s_clear_button)s_clear_button=NULL;
+    else if(target==s_close_button)s_close_button=NULL;
+    else if(target==s_clear_accept)s_clear_accept=NULL;
+    else if(target==s_clear_cancel)s_clear_cancel=NULL;
     else return;
     ++s_history_epoch;
-    s_rendered_count=SIZE_MAX;s_rendered_sequence=0;
+    if (!s_list) {s_rendered_count=SIZE_MAX;s_rendered_sequence=0;}
 }
 static void refresh_timer_cb(lv_timer_t *timer)
 {
@@ -217,13 +226,28 @@ static void refresh_timer_cb(lv_timer_t *timer)
 }
 
 
+static void clear_review_deleted(lv_event_t *event)
+{
+    if (lv_event_get_target_obj(event) == s_clear_review)
+        s_clear_review = s_clear_accept = s_clear_cancel = NULL;
+}
+
+static void close_clear_review(void)
+{
+    lv_obj_t *review = s_clear_review;
+    s_clear_review = s_clear_accept = s_clear_cancel = NULL;
+    if (review) lv_obj_delete(review);
+}
+
 static void history_deleted(lv_event_t *event)
 {
     if(lv_event_get_target_obj(event)!=s_popup)return;
     if(s_refresh_timer)lv_timer_delete(s_refresh_timer);
     ++s_history_epoch;
     s_refresh_timer=NULL;s_popup=NULL;s_list=NULL;s_follow_button=NULL;
+    s_clear_button=s_close_button=NULL;
     s_rendered_count=SIZE_MAX;s_rendered_sequence=0;s_follow_live=true;
+    close_clear_review();
 }
 
 void ui_event_history_popup_close(void)
@@ -232,57 +256,106 @@ void ui_event_history_popup_close(void)
 }
 
 
-static void close_cb(lv_event_t *event)
+static bool action_clicked(lv_event_t *event, lv_obj_t *button)
 {
-    (void)event;
-    ui_event_history_popup_close();
+    return button && !lv_obj_has_state(button, LV_STATE_DISABLED) &&
+        (!event || (lv_event_get_code(event) == LV_EVENT_CLICKED &&
+            lv_event_get_target_obj(event) == button && lv_event_get_current_target_obj(event) == button));
 }
 
+static void close_cb(lv_event_t *event)
+{
+    if (action_clicked(event, s_close_button)) ui_event_history_popup_close();
+}
+
+static void clear_cancel_cb(lv_event_t *event)
+{
+    if (action_clicked(event, s_clear_cancel)) close_clear_review();
+}
+
+static void clear_accept_cb(lv_event_t *event)
+{
+    if (!s_popup || !s_list || !s_clear_review || !action_clicked(event, s_clear_accept)) return;
+    uint32_t epoch = s_history_epoch;
+    lv_obj_t *list = s_list;
+    close_clear_review();
+    if (!history_current(epoch, list)) return;
+    operator_event_log_clear();
+    if (history_current(epoch, list)) refresh_event_list();
+}
 
 static void clear_cb(lv_event_t *event)
 {
-    (void)event;if(!s_popup || !s_list)return;
-    uint32_t epoch=s_history_epoch;
-    operator_event_log_clear();
-    if(epoch==s_history_epoch && s_popup && s_list)refresh_event_list();
+    if (!s_popup || !s_list || !action_clicked(event, s_clear_button)) return;
+    if (s_clear_review) { lv_obj_move_foreground(s_clear_review); return; }
+    s_clear_review = ui_form_dialog("Clear event history?", 560, 290, UI_POPUP_DANGER);
+    if (!s_clear_review) return;
+    lv_obj_add_event_cb(s_clear_review, clear_review_deleted, LV_EVENT_DELETE, NULL);
+    ui_form_divide_title(s_clear_review);
+    ui_form_text(ui_form_body(s_clear_review), "All recorded operator events will be removed.",
+        UI_FONT_BODY, UI_TEXT);
+    s_clear_cancel = ui_form_action(s_clear_review, UI_BUTTON_CANCEL, "Cancel", clear_cancel_cb, NULL);
+    s_clear_accept = ui_form_action(s_clear_review, UI_BUTTON_DANGER, "Clear", clear_accept_cb, NULL);
+    lv_obj_add_event_cb(s_clear_cancel, history_field_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_add_event_cb(s_clear_accept, history_field_deleted, LV_EVENT_DELETE, NULL);
+    ui_form_finish(s_clear_review);
 }
 
+static void set_follow_live(bool follow)
+{
+    s_follow_live = follow;
+    lv_obj_t *label = lv_obj_get_child(s_follow_button, 0);
+    if (label) {
+        lv_label_set_text(label, follow ? "Hold" : "Follow live");
+        ui_text_fit_single_line(label, UI_FONT_BODY);
+    }
+    ui_button_set_filter_active(s_follow_button, !follow);
+}
+
+static void history_scroll_begin(lv_event_t *event)
+{
+    if (lv_event_get_target_obj(event) == s_list && s_follow_live && s_follow_button &&
+        s_refresh_timer && !s_rebuilding && !s_programmatic_scroll)
+        set_follow_live(false);
+}
 
 static void follow_cb(lv_event_t *event)
 {
-    if(event && lv_event_get_code(event)!=LV_EVENT_CLICKED)return;
-    if(!s_popup || !s_list || !s_follow_button)return;
+    if (!s_popup || !s_list || s_clear_review || !action_clicked(event, s_follow_button)) return;
     if(!s_refresh_timer){
         refresh_event_list();
         return;
     }
-    s_follow_live=!s_follow_live;
-    lv_label_set_text(lv_obj_get_child(s_follow_button,0),s_follow_live ? "Hold" : "Follow live");
-    ui_text_fit_single_line(lv_obj_get_child(s_follow_button,0),UI_FONT_BODY);
-    ui_button_set_filter_active(s_follow_button,!s_follow_live);
+    set_follow_live(!s_follow_live);
     if(s_follow_live) {
         uint32_t epoch=s_history_epoch;
         lv_obj_t *list=s_list;
         refresh_event_list();
-        if(history_current(epoch,list) && s_rendered_count && s_rendered_count<=OPERATOR_EVENT_LOG_CAPACITY)
+        if(history_current(epoch,list) && s_rendered_count && s_rendered_count<=OPERATOR_EVENT_LOG_CAPACITY) {
+            s_programmatic_scroll = true;
             lv_obj_scroll_to_view(lv_obj_get_child(s_list,-1),LV_ANIM_OFF);
+            s_programmatic_scroll = false;
+        }
     }
 }
 static void action_fit(lv_event_t *event)
 {
-    ui_text_fit_single_line(lv_obj_get_child(lv_event_get_target_obj(event),0),UI_FONT_BODY);
+    ui_form_action_fit(event);
 }
 static lv_obj_t *history_action(lv_obj_t *footer,ui_button_kind_t kind,const char *text,lv_event_cb_t cb)
 {
     lv_obj_t *button=ui_button_create(footer,kind,text);
+    if (!button) return NULL;
     lv_obj_set_size(button,148,48);lv_obj_set_style_min_width(button,148,0);lv_obj_set_flex_grow(button,1);
     lv_obj_add_event_cb(button,action_fit,LV_EVENT_SIZE_CHANGED,NULL);
     lv_obj_add_event_cb(button,cb,LV_EVENT_CLICKED,NULL);
+    lv_obj_add_event_cb(button,history_field_deleted,LV_EVENT_DELETE,NULL);
     return button;
 }
 void ui_event_history_popup_show(void)
 {
-    if(s_popup){lv_obj_move_foreground(s_popup);return;}
+    if (s_popup && !s_list) ui_event_history_popup_close();
+    if(s_popup){lv_obj_move_foreground(s_clear_review ? s_clear_review : s_popup);return;}
     int width=lv_display_get_horizontal_resolution(NULL)-32;
     int height=lv_display_get_vertical_resolution(NULL)-32;
     if(width>880)width=880;
@@ -303,6 +376,7 @@ void ui_event_history_popup_show(void)
     lv_obj_set_size(s_list,LV_PCT(100),0);lv_obj_set_flex_grow(s_list,1);
     lv_obj_set_flex_flow(s_list,LV_FLEX_FLOW_COLUMN);lv_obj_set_style_pad_row(s_list,8,0);
     lv_obj_set_scroll_dir(s_list,LV_DIR_VER);lv_obj_set_scrollbar_mode(s_list,LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(s_list, history_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL);
     lv_obj_t *footer=lv_obj_create(s_popup);ui_responsive_column(footer);
     ui_apply_divider_border(footer,LV_BORDER_SIDE_TOP);lv_obj_set_style_pad_top(footer,8,0);
     lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW_WRAP);
@@ -310,10 +384,9 @@ void ui_event_history_popup_show(void)
     s_refresh_timer=lv_timer_create(refresh_timer_cb,500,NULL);
     s_follow_button=history_action(footer,UI_BUTTON_OUTLINED,s_refresh_timer?"Hold":"Refresh",follow_cb);
     ui_button_set_filter_active(s_follow_button,false);
-    lv_obj_add_event_cb(s_follow_button,history_field_deleted,LV_EVENT_DELETE,NULL);
-    lv_obj_t *clear=history_action(footer,UI_BUTTON_DANGER,"Clear history",clear_cb);
-    if(clear)lv_obj_set_style_min_width(clear,220,0);
-    history_action(footer,UI_BUTTON_CLOSE,"Close",close_cb);
+    s_clear_button=history_action(footer,UI_BUTTON_DANGER,"Clear history",clear_cb);
+    if(s_clear_button)lv_obj_set_style_min_width(s_clear_button,220,0);
+    s_close_button=history_action(footer,UI_BUTTON_CLOSE,"Close",close_cb);
     uint32_t epoch=s_history_epoch;
     refresh_event_list();
     if(epoch!=s_history_epoch || !s_popup || !s_list)return;

@@ -5,11 +5,16 @@ import argparse
 import concurrent.futures
 import subprocess
 import tempfile
+
+from host_audit import compile_lvgl_source, sanitizer_flags
 root=Path(__file__).resolve().parents[2]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--lvgl-dir",type=Path)
 parser.add_argument("--lvgl-lib",type=Path,help="Optional host LVGL archive built with these font/stdlib flags")
+parser.add_argument("--sanitize",action="store_true",help="Build the fixture and LVGL with ASan/UBSan")
 args=parser.parse_args()
+sanitizers=sanitizer_flags(parser,args)
+link_flags=["-no-pie"] if sanitizers else []
 candidates=[args.lvgl_dir] if args.lvgl_dir else list((root/"managed_components").glob("*lvgl*"))
 lvgl=next((p for p in candidates if p and (p/"src/core/lv_obj.c").is_file()),None)
 if lvgl is None:parser.error("LVGL sources not found; supply --lvgl-dir")
@@ -22,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix="lvgl95-ui-") as directory:
     if library is None:
         def compile_source(p):
             obj=tmp/(p.relative_to(lvgl).as_posix().replace("/","_")+".o")
-            subprocess.run(["cc","-std=c11","-O1","-ffunction-sections","-fdata-sections",*flags,"-I",str(lvgl),"-c",str(p),"-o",str(obj)],check=True,capture_output=True)
+            compile_lvgl_source(["cc","-std=c11","-O1","-ffunction-sections","-fdata-sections",*sanitizers,*flags,"-I",str(lvgl),"-c",str(p),"-o",str(obj)])
             return str(obj)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             objects=list(pool.map(compile_source,(lvgl/"src").rglob("*.c")))
@@ -34,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="lvgl95-ui-") as directory:
     (tmp/"esp_log.h").write_text("#pragma once\n#include <stdio.h>\n#define ESP_LOGI(t,...) do { (void)(t); if(0) printf(__VA_ARGS__); } while(0)\n#define ESP_LOGW ESP_LOGI\n#define ESP_LOGE ESP_LOGI\n")
     sources=["ui_devices.c","ui_devices_live_values.c","ui_popup.c","ui_button.c","ui_theme.c","ui_theme_a.c","ui_theme_b.c","ui_theme_c.c","ui_theme_studio.c","ui_studio_icons.c","assets/fonts/studio/inter_18.c","assets/fonts/studio/inter_20.c","assets/fonts/studio/inter_24.c","assets/fonts/studio/inter_28.c","assets/fonts/studio/inter_32.c","assets/fonts/studio/inter_48.c","assets/fonts/studio/inter_64.c","assets/fonts/studio/inter_96.c","ui_font_fallback.c","ui_text.c","ui_widgets.c","console_filter.c","macro_parameter_utils.c","ui_page_title.c","ui_page_layout_profile.c"]
     executable=tmp/"devices_text_layout"
-    subprocess.run(["cc","-std=c11","-D_POSIX_C_SOURCE=200809L","-O2","-Wall","-Wextra","-Werror","-Wrestrict","-ffunction-sections","-fdata-sections",*flags,
+    subprocess.run(["cc","-std=c11","-D_POSIX_C_SOURCE=200809L","-O2","-Wall","-Wextra","-Werror","-Wrestrict","-ffunction-sections","-fdata-sections",*sanitizers,*link_flags,*flags,
         "-I",str(tmp),"-I",str(lvgl),"-I",str(lvgl/"src"),"-I",str(root/"main"),
         str(root/"tools/audit/devices_text_layout_test.c"),
         str(lvgl/"src/font/lv_font_montserrat_12.c"),*[str(root/"main"/s) for s in sources],

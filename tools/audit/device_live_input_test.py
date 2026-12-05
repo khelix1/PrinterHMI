@@ -48,7 +48,15 @@ int main(void){
  assert(device_catalog_controller_get(0,&device)&&!device.live_value_valid); /* Rebuilt catalog did not inherit old data. */
  assert(device_catalog_controller_merge_status(status));cJSON_Delete(status);
  status=parse("{\"temperature_sensor chamber\":{\"temperature\":1e999}}");
- assert(!device_catalog_controller_merge_status(status));assert(device_catalog_controller_get(0,&device)&&!strstr(device.live_value,"inf"));cJSON_Delete(status);
+ assert(device_catalog_controller_merge_status(status));assert(device_catalog_controller_get(0,&device)&&!device.live_value_valid&&!device.live_value[0]);cJSON_Delete(status);
+ status=parse("{\"temperature_sensor chamber\":{\"temperature\":0}}");
+ assert(device_catalog_controller_merge_status(status));cJSON_Delete(status);
+ status=parse("{\"temperature_sensor chamber\":{\"measured_min_temp\":-10}}");
+ assert(!device_catalog_controller_merge_status(status));cJSON_Delete(status);
+ assert(device_catalog_controller_get(0,&device)&&device.live_value_valid&&!strcmp(device.live_value,"0.0 C"));
+ status=parse("{\"temperature_sensor chamber\":{\"temperature\":null}}");
+ assert(device_catalog_controller_merge_status(status));cJSON_Delete(status);
+ assert(device_catalog_controller_get(0,&device)&&!device.live_value_valid);
  cJSON *objects=parse("[\"tmc2209 stepper_x\"]");motion_diagnostics_controller_update_objects(objects);cJSON_Delete(objects);
  status=parse("{\"tmc2209 stepper_x\":{\"drv_status\":{\"ot\":1e999}}}");
  assert(motion_diagnostics_controller_merge_status(status));cJSON_Delete(status);
@@ -85,8 +93,45 @@ int main(void){
  cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetObjectItemCaseSensitive(r,"result"),"x",cJSON_CreateString("unknown"));
  assert(endstop_status_controller_merge(r,9));cJSON_Delete(r);
  endstop_status_controller_snapshot(&stops);assert(stops.valid&&stops.items[0].triggered&&strstr(stops.error,"No valid"));
+ const char *errors[] = {"", "  \t", "Printer is offline"};
+ for(size_t i=0;i<3;i++){
+  next=endstop_status_controller_begin(9);r=response(next);
+  cJSON *error=cJSON_AddObjectToObject(r,"error");cJSON_AddStringToObject(error,"message",errors[i]);
+  assert(endstop_status_controller_merge(r,9));cJSON_Delete(r);
+  endstop_status_controller_snapshot(&stops);
+  assert(stops.valid && !stops.waiting && stops.count==1 && stops.items[0].triggered);
+  assert(strstr(stops.error,i<2?"Endstop query failed":"Printer is offline"));
+ }
+ next=endstop_status_controller_begin(9);r=response(next);
+ cJSON *values=cJSON_GetObjectItemCaseSensitive(r,"result");
+ cJSON_AddStringToObject(values,"x","TRIGGERED");cJSON_AddStringToObject(values,"y","open");
+ assert(endstop_status_controller_merge(r,9));cJSON_Delete(r);
+ endstop_status_controller_snapshot(&stops);assert(stops.count==2 && !stops.error[0] && !stops.truncated);
+ next=endstop_status_controller_begin(9);r=response(next);
+ cJSON_AddStringToObject(cJSON_GetObjectItemCaseSensitive(r,"result"),"x","open");
+ assert(endstop_status_controller_merge(r,9));cJSON_Delete(r);
+ endstop_status_controller_snapshot(&stops);
+ assert(stops.count==2 && stops.items[0].triggered && strstr(stops.error,"Conflicting readings for x"));
  next=endstop_status_controller_begin(10);endstop_status_controller_snapshot(&stops);assert(stops.waiting&&!stops.valid&&!stops.count);
  now+=ENDSTOP_QUERY_TIMEOUT_US;endstop_status_controller_snapshot(&stops);assert(!stops.waiting&&!stops.valid&&strstr(stops.error,"timed out"));
+ cJSON *catalog=cJSON_CreateArray();
+ char prefix[DEVICE_CATALOG_OBJECT_NAME_MAX],overlong[DEVICE_CATALOG_OBJECT_NAME_MAX+1];
+ memset(prefix,'a',sizeof(prefix));memcpy(prefix,"fan_generic ",12);prefix[sizeof(prefix)-1]=0;
+ snprintf(overlong,sizeof(overlong),"%sx",prefix);
+ cJSON_AddItemToArray(catalog,cJSON_CreateString(overlong));
+ cJSON_AddItemToArray(catalog,cJSON_CreateString(prefix));
+ cJSON_AddItemToArray(catalog,cJSON_CreateString("fan_generic bad\nname"));
+ for(unsigned i=0;i<DEVICE_CATALOG_MAX_DEVICES;i++){
+  char name[48];snprintf(name,sizeof(name),"temperature_sensor chamber_%u",i);
+  cJSON_AddItemToArray(catalog,cJSON_CreateString(name));
+ }
+ cJSON_AddItemToArray(catalog,cJSON_CreateString("auxiliary"));
+ device_catalog_controller_update_from_objects(catalog);cJSON_Delete(catalog);
+ device_catalog_controller_status(&after);
+ assert(after.truncated && after.total_object_count==DEVICE_CATALOG_MAX_DEVICES+4);
+ assert(after.stored_count==DEVICE_CATALOG_MAX_DEVICES && after.kind_count[DEVICE_KIND_AIR]==1);
+ assert(after.kind_count[DEVICE_KIND_SENSOR]==DEVICE_CATALOG_MAX_DEVICES-1 && !after.kind_count[DEVICE_KIND_OTHER]);
+ assert(device_catalog_controller_get(0,&device) && !strcmp(device.object_name,prefix));
  cJSON_Delete(replacement);assert(!depth);
  puts("PASS: device catalog replacement race, non-finite readings/driver flags, fractional/non-finite endstop IDs, stale owners/responses and timeout handling");
 }

@@ -4,7 +4,17 @@
 #include <string.h>
 #include <stdarg.h>
 #include "custom_theme.h"
+#include "lvgl.h"
+
+static bool reject_toast_timer;
+static lv_timer_t *create_toast_timer(lv_timer_cb_t callback, uint32_t period, void *data)
+{
+    return reject_toast_timer ? NULL : lv_timer_create(callback, period, data);
+}
+
+#define lv_timer_create create_toast_timer
 #include "ui_toast.c"
+#undef lv_timer_create
 static unsigned log_count,changes,owner=1,opens,nav_calls,commits;
 static void(*storage_hook)(void),(*logging_hook)(void),(*navigation_hook)(void);
 static void run_hook(void(**slot)(void)){if(*slot){void(*hook)(void)=*slot;*slot=NULL;hook();}}
@@ -434,6 +444,62 @@ static void notice_queue_preserves_press(void)
     ui_toast_close();
 }
 
+static void notice_control_recovery_checks(void)
+{
+    unsigned logged = log_count;
+    unsigned opened_before = opens;
+    ui_toast_show_link(UI_STATUS_WARNING, "LINKED NOTICE", "Review the printer.", UI_SHELL_PAGE_CONSOLE);
+    uint32_t serial = s_displayed_notice;
+    s_displayed_notice = 0;
+    lv_obj_send_event(s_notice_open, LV_EVENT_CLICKED, NULL);
+    lv_obj_send_event(s_notice_dismiss, LV_EVENT_CLICKED, NULL);
+    assert(opens == opened_before && s_notice_count == 1 && s_notices[0].serial == serial);
+    s_displayed_notice = serial;
+
+    lv_obj_t **controls[] = { &s_notice_open, &s_notice_dismiss, &s_notice_body, &s_notice_count_label };
+    for (unsigned i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+        lv_obj_delete(*controls[i]);
+        assert(!*controls[i]);
+        ui_toast_show_link(UI_STATUS_WARNING, "LINKED NOTICE", "Review the printer.", UI_SHELL_PAGE_CONSOLE);
+        assert(*controls[i] && s_displayed_notice == serial && s_notice_count == 1 && log_count == logged + 1);
+    }
+    lv_obj_send_event(s_notice_open, LV_EVENT_CLICKED, NULL);
+    assert(opens == opened_before + 1 && opened == UI_SHELL_PAGE_CONSOLE && !s_notice_count);
+
+    assert(ui_toast_set_level(UI_NOTIFY_DETAILED));
+    reject_toast_timer = true;
+    ui_toast_show(UI_STATUS_OK, "SAVED", "Optional confirmation");
+    assert(!s_toast && !s_timer);
+    reject_toast_timer = false;
+}
+
+static void narrow_notice_layout_checks(lv_display_t *display)
+{
+    lv_display_set_resolution(display, 320, 360);
+    for (unsigned theme = 0; theme < 5; ++theme) {
+        ui_theme_set_active(theme);
+        ui_theme_set_density(UI_DENSITY_LARGE);
+        ui_theme_set_accessibility((ui_accessibility_t){.large_text = true});
+        ui_toast_show_link(UI_STATUS_WARNING, "LINKED NOTICE", "Review the printer.", UI_SHELL_PAGE_CONSOLE);
+        bounds(s_toast);
+        assert(lv_obj_get_parent(s_notice_count_label) == s_notice_body);
+        lv_area_t open_area, dismiss_area;
+        lv_obj_get_coords(s_notice_open, &open_area);
+        lv_obj_get_coords(s_notice_dismiss, &dismiss_area);
+        assert(open_area.x2 < dismiss_area.x1);
+        lv_obj_t *actions[] = { s_notice_open, s_notice_dismiss };
+        for (unsigned i = 0; i < sizeof(actions) / sizeof(actions[0]); ++i) {
+            lv_obj_t *label = lv_obj_get_child(actions[i], 0);
+            lv_point_t size;
+            lv_text_get_size(&size, lv_label_get_text(label), lv_obj_get_style_text_font(label, 0),
+                             lv_obj_get_style_text_letter_space(label, 0), 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            assert(size.x <= lv_obj_get_content_width(label));
+        }
+        lv_obj_send_event(s_notice_dismiss, LV_EVENT_CLICKED, NULL);
+        assert(!s_toast && !s_notice_count);
+    }
+}
+
 /* Appearance changes must rebuild the persistent top-layer notice as well
  * as pages, without logging twice, discarding faults or retargeting actions. */
 static void notification_theme_switch_checks(void)
@@ -535,4 +601,5 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
  completion_after_gap_checks();
  reachable_without_telemetry_checks();
  notice_queue_preserves_press();notification_theme_switch_checks();
+ notice_control_recovery_checks();narrow_notice_layout_checks(d);
  lv_display_delete(d);lv_deinit();puts("PASS: global quiet/confirmation policy, persistent faults, deduplication/priority/bounded queue, event history, profile identity, preference persistence/failure, layouts and lifecycle across all themes/densities/text sizes/viewports");return 0;}

@@ -1,4 +1,5 @@
 #include "wifi_scan_results.h"
+#include "network_activity_controller.h"
 #ifdef PRINTERHMI_DEMO_RUNTIME
 #include "demo_mode.h"
 #include "demo_setup.h"
@@ -39,6 +40,12 @@ typedef struct {
     char ssid[33];
     int8_t rssi;
 } setup_wifi_ap_t;
+
+typedef struct {
+    bool associated;
+    char ssid[33];
+    esp_netif_ip_info_t address;
+} setup_connection_t;
 
 static lv_obj_t *s_center;
 static lv_obj_t *s_complete_popup;
@@ -144,7 +151,6 @@ static void setup_select_display_cb(lv_event_t *event);
 static lv_obj_t *setup_results_list(lv_obj_t *parent);
 static void setup_timezone_content(void);
 static void setup_display_content(void);
-static bool setup_network_content(void);
 static void setup_printer_content(void);
 static bool setup_camera_content(void);
 static void camera_actions(bool verified);
@@ -185,10 +191,9 @@ static void setup_start_poll(lv_timer_t *poll)
     lv_timer_resume(poll);
 }
 
-static void setup_refresh_completion_state(void);
+static bool setup_refresh_completion_state(setup_connection_t *connection);
 static bool setup_record_step(onboarding_step_t step, uint32_t epoch);
 static bool setup_save_display(int brightness, uint8_t sleep);
-static bool setup_wifi_has_address(void);
 
 
 static void setup_next_cb(lv_event_t *event)
@@ -399,6 +404,10 @@ static void setup_review_row(const char *name,const char *detail,bool ready,bool
     bool wide=lv_display_get_horizontal_resolution(NULL)>=800;
     lv_obj_t *label=setup_text(row,name,UI_FONT_BODY,UI_TEXT);
     lv_obj_set_width(label,wide?LV_PCT(18):LV_PCT(40));lv_obj_set_height(label,UI_FONT_BODY->line_height);lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
+    if (!wide) {
+        lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_height(row,LV_SIZE_CONTENT);
+    }
     if(wide) {
         lv_obj_t *value=setup_text(row,detail,UI_FONT_BODY,ready?UI_TEXT:UI_TEXT_DIM);
         lv_obj_set_width(value,LV_PCT(50));lv_obj_set_height(value,UI_FONT_BODY->line_height);lv_label_set_long_mode(value,LV_LABEL_LONG_DOT);
@@ -406,6 +415,7 @@ static void setup_review_row(const char *name,const char *detail,bool ready,bool
     lv_obj_t *status=setup_text(row,ready?saved_label:(optional?"Optional":"Needs setup"),UI_FONT_CAPTION,ready?UI_OK_BRIGHT:UI_TEXT_DIM);
     lv_obj_set_width(status,wide?LV_PCT(26):LV_PCT(54));lv_obj_set_height(status,UI_FONT_CAPTION->line_height);lv_label_set_long_mode(status,LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(status,LV_TEXT_ALIGN_RIGHT,0);
+    if (!wide) setup_text(row,detail,UI_FONT_BODY,UI_TEXT);
 }
 
 
@@ -594,34 +604,47 @@ static void setup_connection_fact(const char *title,const char *value)
 }
 static void setup_network_refresh_cb(lv_event_t *event)
 { (void)event; if(!s_setup_dispatching)setup_render_step(SETUP_STEP_WIFI); }
-static bool setup_network_content(void)
+static bool setup_read_connection(setup_connection_t *connection)
 {
-    uint32_t epoch=s_setup_epoch;
-    wifi_ap_record_t ap={0};esp_netif_ip_info_t ip={0};
-    s_setup_dispatching=true;
-    bool connected=false,has_ip=false;
+    uint32_t epoch = s_setup_epoch;
+    wifi_ap_record_t ap = {0};
+    *connection = (setup_connection_t){0};
 #ifdef PRINTERHMI_DEMO_RUNTIME
-    if(demo_mode_enabled()) { connected=demo_setup_network((char*)ap.ssid,sizeof(ap.ssid));has_ip=connected;ip.ip.addr=0x0100007f; }
-    else
+    if (demo_mode_enabled()) {
+        connection->associated = demo_setup_network(connection->ssid, sizeof(connection->ssid));
+        if (connection->associated) connection->address.ip.addr = 0x0100007f;
+        return setup_current(epoch);
+    }
 #endif
-    { connected=esp_wifi_sta_get_ap_info(&ap)==ESP_OK;
-      esp_netif_t *netif=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-      has_ip=connected && netif && esp_netif_get_ip_info(netif,&ip)==ESP_OK && ip.ip.addr!=0; }
-    s_setup_dispatching=s_appearance_pending;
-    if(!setup_current(epoch))return false;
+    connection->associated = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+    if (!setup_current(epoch)) return false;
+    if (connection->associated) {
+        wifi_scan_copy_ssid(connection->ssid, ap.ssid);
+        esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (netif && esp_netif_get_ip_info(netif, &connection->address) != ESP_OK)
+            connection->address.ip.addr = 0;
+    }
+    return setup_current(epoch);
+}
+
+static void setup_network_content(const setup_connection_t *connection)
+{
+    bool connected = connection->associated;
     char address[32];
-    if(has_ip)snprintf(address,sizeof(address),IPSTR,IP2STR(&ip.ip));
-    else snprintf(address,sizeof(address),"%s",connected?"Waiting for an address":"Not connected");
-    char ssid[33];
-    setup_connection_fact("Wi-Fi network",connected && wifi_scan_copy_ssid(ssid,ap.ssid)?ssid:"No network connected");
-    setup_connection_fact("Display address",address);
+    if (connection->address.ip.addr)
+        snprintf(address, sizeof(address), IPSTR, IP2STR(&connection->address.ip));
+    else snprintf(address, sizeof(address), "%s", connected ? "Waiting for an address" : "Not connected");
+    setup_connection_fact("Wi-Fi network", !connected ? "No network connected" :
+        connection->ssid[0] ? connection->ssid : "Network name unavailable");
+    setup_connection_fact("Display address", address);
     lv_obj_t *row=setup_plane(s_stage,LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_t *find=setup_action(row,connected?"Change network":"Find a network",UI_POPUP_ACTION_SECONDARY,center_wifi_cb);
     lv_obj_set_width(find,LV_PCT(48));lv_obj_set_flex_grow(find,1);
     lv_obj_t *refresh=setup_action(row,"Refresh status",UI_POPUP_ACTION_SECONDARY,setup_network_refresh_cb);
     lv_obj_set_width(refresh,LV_PCT(48));lv_obj_set_flex_grow(refresh,1);
-    set_status(connected?"Wi-Fi is connected. You can keep this network or choose another.":"Connect this display to the same network as your printer.");
-    return true;
+    set_status(!connected ? "Connect this display to the same network as your printer." :
+        connection->address.ip.addr ? "Wi-Fi is connected. You can keep this network or choose another." :
+        "Wi-Fi is associated. Waiting for an address. Tap Refresh status to check again.");
 }
 static void setup_printer_content(void)
 {
@@ -677,29 +700,14 @@ static bool setup_camera_content(void)
     return true;
 }
 
-static bool setup_review_content(bool final)
+static void setup_review_content(bool final, const setup_connection_t *connection)
 {
-    uint32_t epoch=s_setup_epoch,generation=moonraker_config_generation();
-    int index=moonraker_config_active_profile_index();
-    wifi_ap_record_t network={0};
-    s_setup_dispatching=true;
-    bool connected, has_address;
-#ifdef PRINTERHMI_DEMO_RUNTIME
-    if(demo_mode_enabled())has_address=connected=demo_setup_network((char*)network.ssid,sizeof(network.ssid));else
-#endif
-    {
-        connected=esp_wifi_sta_get_ap_info(&network)==ESP_OK;
-        has_address=connected && setup_current(epoch) && setup_wifi_has_address();
-    }
-    s_setup_dispatching=s_appearance_pending;
-    if(!setup_current(epoch) || generation!=moonraker_config_generation() || index!=moonraker_config_active_profile_index())return false;
-    const moonraker_profile_t *printer=moonraker_config_profile(index);
-    bool configured=printer && printer->configured;
-    char ssid[33];
-    const char *wifi_detail=!connected?"Choose a network":
-        !has_address?"Waiting for an address":
-        wifi_scan_copy_ssid(ssid,network.ssid)?ssid:"Network connected";
-    setup_review_row("Wi-Fi",wifi_detail,has_address,false,LV_SYMBOL_OK " Connected");
+    const moonraker_profile_t *printer = moonraker_config_profile(moonraker_config_active_profile_index());
+    bool configured = printer && printer->configured;
+    const char *wifi_detail = !connection->associated ? "Choose a network" :
+        !connection->address.ip.addr ? "Waiting for an address" :
+        connection->ssid[0] ? connection->ssid : "Network connected";
+    setup_review_row("Wi-Fi",wifi_detail,s_wifi_done,false,LV_SYMBOL_OK " Connected");
     setup_review_row("Printer",configured?(printer->name[0]?printer->name:"Active profile"):"Add a printer",configured,false,LV_SYMBOL_OK " Saved");
     setup_review_row("Camera",s_camera_done?"Camera configured":"Add later",s_camera_done,true,LV_SYMBOL_OK " Saved");
     if(final) {
@@ -716,22 +724,22 @@ static bool setup_review_content(bool final)
     } else {
         setup_text(s_stage,"Use Continue to walk through setup, or select a step. Saved choices stay in place when you leave.",UI_FONT_BODY,UI_TEXT_DIM);
     }
-    return true;
 }
 
 static void setup_render_step(int step)
 {
     if(!s_setup_content || step<0 || step>SETUP_STEP_COMPLETE)return;
     delete_poll();
+    setup_connection_t connection;
+    if (!setup_refresh_completion_state(&connection)) return;
     s_setup_step=step;
-    setup_refresh_completion_state();
     setup_update_nav(step);
     const char *titles[]={"Welcome to your print cell","Connect your network","Set your time zone","Display & appearance","Add your printer","Connect a camera","Review your setup"};
     const char *details[]={"Make this display yours. Your choices save as you go.","Scan nearby Wi-Fi networks, choose one, then verify the connection.","Choose the region used by the clock and event history.","Choose a theme, text size, brightness and sleep timeout.","Discover your printer or enter its Moonraker endpoint. Security and camera options are included.","Discover and test this printer's cameras. You can add one later.","Choices save as you go. Finish marks setup complete."};
     const char *title=step==SETUP_STEP_WIFI && s_wifi_done?"Your network":step==SETUP_STEP_PRINTER && s_printer_done?"Your printer":step==SETUP_STEP_CAMERA && s_camera_done?"Your camera":titles[step];
     if(!setup_begin_content(title,details[step]))return;
     if(step==SETUP_STEP_WELCOME || step==SETUP_STEP_COMPLETE) {
-        if(!setup_review_content(step==SETUP_STEP_COMPLETE))return;
+        setup_review_content(step==SETUP_STEP_COMPLETE, &connection);
         if(step==SETUP_STEP_WELCOME)setup_add_next_buttons(false);
         else {s_finish_action=setup_action(s_actions,"Finish setup",UI_POPUP_ACTION_CONFIRM,finish_cb);setup_watch(s_finish_action);}
     } else if(step==SETUP_STEP_TIMEZONE) {
@@ -739,7 +747,7 @@ static void setup_render_step(int step)
     } else if(step==SETUP_STEP_DISPLAY) {
         setup_display_content();setup_add_next_buttons(false);
     } else if(step==SETUP_STEP_WIFI) {
-        if(!setup_network_content())return;
+        setup_network_content(&connection);
         setup_add_next_buttons(!s_wifi_done);
     } else if(step==SETUP_STEP_PRINTER) {
         setup_printer_content();setup_add_next_buttons(!s_printer_done);
@@ -768,7 +776,6 @@ static void center_deleted(lv_event_t *event)
 static void show_center(void)
 {
     if(s_center){lv_obj_move_foreground(s_center);return;}
-    setup_refresh_completion_state();
     int width=lv_display_get_horizontal_resolution(NULL)-32;
     int height=lv_display_get_vertical_resolution(NULL)-32;
     if(width>960)width=960;
@@ -797,7 +804,6 @@ static void show_center(void)
     setup_watch(s_setup_content);
     lv_obj_set_width(s_setup_content,0);lv_obj_set_flex_grow(s_setup_content,1);
     lv_obj_set_height(s_setup_content,LV_PCT(100));
-    setup_render_step(SETUP_STEP_WELCOME);
     lv_obj_t *footer=setup_plane(s_center,LV_FLEX_FLOW_ROW);
     ui_apply_divider_border(footer,LV_BORDER_SIDE_TOP);lv_obj_set_style_pad_top(footer,8,0);
     lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_SPACE_BETWEEN,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
@@ -811,6 +817,7 @@ static void show_center(void)
     lv_obj_send_event(later,LV_EVENT_SIZE_CHANGED,NULL);
     lv_obj_send_event(s_back_action,LV_EVENT_SIZE_CHANGED,NULL);
     lv_obj_move_foreground(s_center);
+    setup_render_step(SETUP_STEP_WELCOME);
 }
 
 static void delete_poll(void) { if (s_poll) lv_timer_delete(s_poll); s_poll = NULL; }
@@ -847,6 +854,8 @@ static void wifi_scan_task(void *ignored)
     s_wifi_count = 0;
     s_wifi_scan_failed = true;
 
+    if (!network_activity_controller_acquire_exclusive(20000)) goto scan_complete;
+
     /* Do not disconnect the station here. The Network page scans while the
      * Wi-Fi state machine is running; setup must use the same path. */
     vTaskDelay(pdMS_TO_TICKS(150));
@@ -860,7 +869,7 @@ static void wifi_scan_task(void *ignored)
         uint16_t count = 0;
         if (esp_wifi_scan_get_ap_num(&count) == ESP_OK) {
             s_wifi_scan_failed = false;
-            if (!count) goto scan_complete;
+            if (!count) goto clear_records;
             s_wifi_scan_failed = true;
             wifi_ap_record_t records[SETUP_MAX_WIFI] = {0};
             if (count > SETUP_MAX_WIFI) count = SETUP_MAX_WIFI;
@@ -870,9 +879,14 @@ static void wifi_scan_task(void *ignored)
                     if (!wifi_scan_copy_ssid(s_wifi[s_wifi_count].ssid,records[i].ssid)) continue;
                     s_wifi[s_wifi_count++].rssi = records[i].rssi;
                 }
+                goto release_network;
             }
         }
+clear_records:
+        esp_wifi_clear_ap_list();
     }
+release_network:
+    network_activity_controller_release_exclusive();
 
 scan_complete:
     /* Publish the records and terminal state together; no later busy write
@@ -998,34 +1012,15 @@ static void wifi_return_timer(lv_timer_t *timer)
     /* This callback is a one-shot transition, never a repeating renderer. */
     if (s_poll == timer) s_poll = NULL;
     lv_timer_delete(timer);
-    setup_refresh_completion_state();
     setup_render_step(SETUP_STEP_WIFI);
-}
-
-static bool setup_wifi_has_address(void)
-{
-    esp_netif_ip_info_t ip={0};
-    esp_netif_t *netif=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    return netif && esp_netif_get_ip_info(netif,&ip)==ESP_OK && ip.ip.addr!=0;
 }
 
 static void wifi_verify(lv_timer_t *timer)
 {
     if(!s_poll || (timer && timer!=s_poll) || !s_center || s_setup_dispatching)return;
-    uint32_t epoch=s_setup_epoch;
-    wifi_ap_record_t info={0};
-    bool has_address=false;
-    esp_err_t result;
-#ifdef PRINTERHMI_DEMO_RUNTIME
-    if(demo_mode_enabled()){has_address=demo_setup_network((char*)info.ssid,sizeof(info.ssid));result=has_address?ESP_OK:ESP_FAIL;}else
-#endif
-    {
-        result=esp_wifi_sta_get_ap_info(&info);
-        if(setup_current(epoch) && result==ESP_OK)has_address=setup_wifi_has_address();
-    }
-    if(!setup_current(epoch))return;
-    if (result != ESP_OK ||
-        strncmp((const char *)info.ssid, s_selected_ssid,sizeof(s_selected_ssid)-1) || !has_address) {
+    setup_connection_t connection;
+    if (!setup_read_connection(&connection)) return;
+    if (!connection.address.ip.addr || strcmp(connection.ssid, s_selected_ssid)) {
         if (lv_tick_get() - s_wifi_verify_tick >= 30000) {
             delete_poll();
             set_status("Wi-Fi verification timed out. Check the password and network address, then tap Connect to retry.");
@@ -1074,7 +1069,6 @@ static void wifi_save_cb(lv_event_t *event)
 static void printer_editor_changed_cb(void)
 {
     if(!s_center || !s_setup_content || s_setup_dispatching)return;
-    setup_refresh_completion_state();
     setup_render_step(SETUP_STEP_PRINTER);
 }
 
@@ -1165,7 +1159,6 @@ static void camera_save_cb(lv_event_t *event)
     if(!saved) {set_status("Default camera saved, but its stream URL could not be saved. Tap Use camera to retry.");return;}
     s_camera_owner=moonraker_config_generation();
     s_camera_done = true;
-    setup_refresh_completion_state();
     setup_render_step(SETUP_STEP_CAMERA);
 }
 
@@ -1341,20 +1334,14 @@ static void camera_open(void)
     camera_scan_busy("Scanning...");
 }
 
-static bool setup_wifi_is_ready(void)
+static bool setup_refresh_completion_state(setup_connection_t *connection)
 {
-    wifi_ap_record_t info;
-#ifdef PRINTERHMI_DEMO_RUNTIME
-    if(demo_mode_enabled())return demo_setup_network((char*)info.ssid,sizeof(info.ssid));
-#endif
-    return esp_wifi_sta_get_ap_info(&info) == ESP_OK && setup_wifi_has_address();
-}
-
-
-static void setup_refresh_completion_state(void)
-{
-    s_wifi_done = setup_wifi_is_ready();
-
+    uint32_t generation = moonraker_config_generation();
+    s_setup_dispatching = true;
+    bool current = setup_read_connection(connection);
+    s_setup_dispatching = s_appearance_pending;
+    if (!current || generation != moonraker_config_generation()) return false;
+    s_wifi_done = connection->address.ip.addr != 0;
     const int profile_index = moonraker_config_active_profile_index();
     const moonraker_profile_t *profile = moonraker_config_profile(profile_index);
     s_printer_done = profile && profile->configured;
@@ -1362,6 +1349,7 @@ static void setup_refresh_completion_state(void)
     const char *camera_url =
         moonraker_config_camera_stream_url(profile_index);
     s_camera_done = camera_url && camera_url[0];
+    return true;
 }
 
 static void completion_deleted(lv_event_t *event)
@@ -1414,18 +1402,30 @@ static void finish_cb(lv_event_t *event)
 {
     if(!setup_action_current(event,s_finish_action,false))return;
     uint32_t epoch=s_setup_epoch;
-    setup_refresh_completion_state();
-    if(!setup_current(epoch))return;
-    if (!s_wifi_done || !s_printer_done) {
-        set_status("Connect Wi-Fi and save a printer profile before finishing setup.");
-        return;
+    setup_connection_t connection;
+    if (!setup_refresh_completion_state(&connection)) return;
+    const char *error = NULL;
+    if (!s_wifi_done && !s_printer_done)
+        error = "Connect Wi-Fi and save a printer profile before finishing setup.";
+    else if (!s_wifi_done)
+        error = "Connect Wi-Fi and verify the display has an address before finishing setup.";
+    else if (!s_printer_done)
+        error = "Save a printer profile before finishing setup.";
+    else {
+        s_setup_dispatching = true;
+        bool saved = onboarding_controller_mark_complete();
+        s_setup_dispatching = s_appearance_pending;
+        if (!setup_current(epoch)) return;
+        if (!saved) error = "Could not save setup completion. Try again.";
     }
-    s_setup_dispatching=true;
-    bool saved=onboarding_controller_mark_complete();
-    s_setup_dispatching=s_appearance_pending;
-    if(!setup_current(epoch))return;
-    if (!saved) {
-        set_status("Could not save setup completion. Try again.");
+    if (error) {
+        if (s_stage) {
+            lv_obj_clean(s_stage);
+            if (!setup_current(epoch)) return;
+            setup_review_content(true, &connection);
+        }
+        setup_update_nav(SETUP_STEP_COMPLETE);
+        set_status(error);
         return;
     }
     ui_setup_wizard_close();
@@ -1445,7 +1445,6 @@ void ui_setup_wizard_show_with_appearance_callback(
 {
     if(s_center){lv_obj_move_foreground(s_center);return;}
     if(s_complete_popup){lv_obj_t *popup=s_complete_popup;s_complete_popup=NULL;lv_obj_delete(popup);if(s_center || s_complete_popup)return;}
-    setup_refresh_completion_state();
     s_wifi_connect = wifi_connect_cb;
     s_appearance_changed=appearance_changed;
     show_center();

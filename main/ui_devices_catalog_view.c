@@ -178,6 +178,9 @@ static void update_filter_buttons(
             ui_button_set_filter_active(button,index==(size_t)s_devices->filter);
         }
 
+        if (s_devices->showing_retired_owner) lv_obj_add_state(button, LV_STATE_DISABLED);
+        else lv_obj_remove_state(button, LV_STATE_DISABLED);
+
         lv_obj_t *label =
             lv_obj_get_child(button, 0);
 
@@ -254,8 +257,7 @@ static bool catalog_get_current(size_t index, device_descriptor_t *device, uint3
 
 static size_t devices_page_size(void){return DEVICE_UI_MAX_VISIBLE;}
 
-static void update_pagination_controls(
-    size_t matching_count)
+static void update_pagination_controls(size_t matching_count, const char *empty_status)
 {
     if (!s_devices) {
         return;
@@ -309,7 +311,7 @@ static void update_pagination_controls(
     if (matching_count == 0) {
         lv_label_set_text(
             s_devices->pagination_label,
-            ui_text("No matching devices"));
+            ui_text(empty_status));
         return;
     }
 
@@ -391,71 +393,30 @@ static void render_catalog(void)
     update_catalog_banner(&status);
     s_devices->rendered_generation = status.generation;
 
-    if (!status.discovered) {
-        if (!s_devices->empty) s_devices->empty = devices_label(
-            s_devices->list,
-            "The device list will appear when it is available.",
-            UI_FONT_BODY_LARGE,
-            UI_TEXT_DIM,
-            20,
-            80,
-            ui_theme_is_studio()?752:760);
-
-        lv_label_set_long_mode(s_devices->empty, LV_LABEL_LONG_WRAP);
-        lv_obj_t *waiting = s_devices->empty;
-        lv_obj_remove_flag(waiting, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(waiting, "The device list will appear when it is available.");
-        lv_obj_set_style_text_align(
-            waiting,
-            LV_TEXT_ALIGN_CENTER,
-            0);
-        s_devices->page_index = 0;
-        update_pagination_controls(0);
-        return;
+    size_t matching = filter_count(&status, s_devices->filter);
+    const char *empty_status = "No matching devices";
+    const char *detail = status.truncated
+        ? "No devices in this category are in the displayed catalog."
+        : "No devices in this category were reported by the active printer.";
+    if (s_devices->showing_retired_owner) {
+        empty_status = "Printer changed";
+        detail = "Reopen Devices to see the selected printer.";
+    } else if (!status.discovered) {
+        empty_status = "Awaiting catalog";
+        detail = "The device list will appear when it is available.";
     }
+    size_t previous_page = s_devices->page_index;
+    update_pagination_controls(matching, empty_status);
 
-    size_t matching = 0;
-
-    /*
-     * Count first so page bounds can be clamped after a filter or printer
-     * change without ever constructing more than 12 LVGL cards. The bounded
-     * page keeps scrolling useful while limiting first-render latency.
-     */
-    for (size_t index = 0;
-         index < status.stored_count;
-         ++index) {
-        device_descriptor_t device;
-
-        if (catalog_get_current(
-                index,
-                &device, status.generation) &&
-            filter_matches(
-                s_devices->filter,
-                device.kind)) {
-            ++matching;
+    if (!matching) {
+        if (!s_devices->empty) {
+            s_devices->empty = devices_label(s_devices->list, "", UI_FONT_BODY_LARGE,
+                UI_TEXT_DIM, 20, 80, ui_theme_is_studio()?752:760);
+            lv_label_set_long_mode(s_devices->empty, LV_LABEL_LONG_WRAP);
+            lv_obj_set_style_text_align(s_devices->empty, LV_TEXT_ALIGN_CENTER, 0);
         }
-    }
-
-    update_pagination_controls(matching);
-
-    if (matching == 0) {
-        if (!s_devices->empty) s_devices->empty = devices_label(
-            s_devices->list,
-            "No devices in this category were reported by the active printer.",
-            UI_FONT_BODY_LARGE,
-            UI_TEXT_DIM,
-            20,
-            80,
-            ui_theme_is_studio()?752:760);
-
-        lv_label_set_long_mode(s_devices->empty, LV_LABEL_LONG_WRAP);
-        lv_obj_t *empty = s_devices->empty;
-        lv_obj_remove_flag(empty, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(empty, "No devices in this category were reported by the active printer.");
-        lv_obj_set_style_text_align(
-            empty,
-            LV_TEXT_ALIGN_CENTER,
-            0);
+        ui_value_set_text(s_devices->empty, ui_text(detail));
+        lv_obj_remove_flag(s_devices->empty, LV_OBJ_FLAG_HIDDEN);
     } else {
         size_t first_match =
             s_devices->page_index * devices_page_size();
@@ -488,9 +449,10 @@ static void render_catalog(void)
                 status.generation);
             ++visible;
         }
+        ui_devices_live_values_update();
     }
 
-    ui_devices_live_values_update();
+    if (previous_page != s_devices->page_index) lv_obj_scroll_to_y(s_devices->list, 0, LV_ANIM_OFF);
 }
 
 
@@ -805,6 +767,9 @@ void ui_devices_catalog_view_create(
 
 void ui_devices_catalog_view_refresh(void)
 {
+    if (!s_devices || !s_devices->root) return;
+    if (!s_devices->refresh_timer)
+        s_devices->refresh_timer = lv_timer_create(devices_refresh_timer_cb, 500, NULL);
     render_catalog();
 }
 

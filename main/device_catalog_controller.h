@@ -36,7 +36,7 @@ typedef struct {
     bool truncated;
     size_t total_object_count;
     size_t stored_count;
-    size_t kind_count[DEVICE_KIND_COUNT];
+    size_t kind_count[DEVICE_KIND_COUNT]; /* Counts among the stored, browsable entries. */
     uint32_t generation;
     uint32_t value_generation;
 } device_catalog_status_t;

@@ -695,8 +695,8 @@ static void run(void){
  assert(s_popup&&!s_timer&&!queries&&!endstops.waiting);
  assert(strstr(lv_label_get_text(s_body),"Close and reopen Endstops"));
  refresh(NULL);assert(!queries);
- click(action(s_popup,0));assert(!s_popup&&diagnostic_timers()==baseline);
- ui_endstop_status_show();layout(s_popup);assert(queries==1);
+ lv_obj_t *unavailable=s_popup;
+ ui_endstop_status_show();layout(s_popup);assert(s_popup==unavailable && s_timer && queries==1);
  lv_obj_t *initial=s_popup;lv_timer_t *initial_timer=s_timer;
  ui_endstop_status_show();assert(s_popup==initial && s_timer==initial_timer && queries==1);
  endstops.waiting=false;endstops.valid=true;endstops.count=12;
@@ -705,6 +705,9 @@ static void run(void){
  strcpy(state.printer_state,"printing");refresh(NULL);assert(queries==1 && strstr(lv_label_get_text(s_body),"paused"));
  owner++;refresh(NULL);assert(strstr(lv_label_get_text(s_body),"changed"));click(action(s_popup,0));assert(!s_popup && !s_timer && diagnostic_timers()==baseline);
  strcpy(state.printer_state,"ready");
+ ui_endstop_status_show();lv_obj_delete(s_close);assert(!s_close);
+ ui_endstop_status_show();assert(s_close && s_timer && diagnostic_timers()==baseline+1);
+ click(s_close);assert(!s_popup && diagnostic_timers()==baseline);
  for(unsigned cycle=0;cycle<10;cycle++) {
   unsigned before=queries;ui_endstop_status_show();assert(queries==before+1 && endstops.waiting && diagnostic_timers()==baseline+1);
   lv_obj_delete(s_popup);assert(!s_popup && !s_body && !s_timer && !endstops.waiting && !endstops.valid);

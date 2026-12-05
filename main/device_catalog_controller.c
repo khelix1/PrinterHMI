@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "moonraker_telemetry_number.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -311,23 +312,18 @@ static void store_object_locked(
     const char *object_name,
     device_kind_t kind)
 {
-    ++s_store->status.kind_count[kind];
-
-    if (s_store->status.stored_count >=
-        DEVICE_CATALOG_MAX_DEVICES) {
+    size_t length = strnlen(object_name, DEVICE_CATALOG_OBJECT_NAME_MAX);
+    if (s_store->status.stored_count >= DEVICE_CATALOG_MAX_DEVICES ||
+        length == DEVICE_CATALOG_OBJECT_NAME_MAX ||
+        strpbrk(object_name, "\r\n\t")) {
         s_store->status.truncated = true;
         return;
     }
 
-    device_descriptor_t *device =
-        &s_store->devices[s_store->status.stored_count++];
-
-    snprintf(
-        device->object_name,
-        sizeof(device->object_name),
-        "%.*s",
-        DEVICE_CATALOG_OBJECT_NAME_MAX - 1,
-        object_name);
+    device_descriptor_t *device = &s_store->devices[s_store->status.stored_count++];
+    ++s_store->status.kind_count[kind];
+    /* This name is also the key for live readings; never store a prefix. */
+    memcpy(device->object_name, object_name, length + 1);
 
     make_display_name(
         object_name,
@@ -585,13 +581,14 @@ bool device_catalog_controller_merge_status(
             continue;
         }
 
-        char formatted[DEVICE_CATALOG_VALUE_TEXT_MAX];
-
-        if (!format_generic_status_value(
-                &device,
-                object,
-                formatted,
-                sizeof(formatted))) {
+        char formatted[DEVICE_CATALOG_VALUE_TEXT_MAX] = "";
+        bool valid = true;
+        if (starts_with(device.object_name, "temperature_sensor ")) {
+            double temperature;
+            if (!moonraker_sensor_temperature_update(object, &temperature)) continue;
+            valid = temperature != -999.0;
+            if (valid) snprintf(formatted, sizeof(formatted), "%.1f C", temperature);
+        } else if (!format_generic_status_value(&device, object, formatted, sizeof(formatted))) {
             continue;
         }
 
@@ -614,7 +611,7 @@ bool device_catalog_controller_merge_status(
                 continue;
             }
 
-            if (!destination->live_value_valid ||
+            if (destination->live_value_valid != valid ||
                 strcmp(
                     destination->live_value,
                     formatted) != 0) {
@@ -623,7 +620,7 @@ bool device_catalog_controller_merge_status(
                     sizeof(destination->live_value),
                     "%s",
                     formatted);
-                destination->live_value_valid = true;
+                destination->live_value_valid = valid;
                 changed = true;
             }
 

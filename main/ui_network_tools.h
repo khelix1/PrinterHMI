@@ -27,7 +27,8 @@ void ui_network_tools_wifi_password_copy_owned(
     char *password_buf,
     size_t password_buf_size);
 
-void ui_network_tools_wifi_select_owned(
+/* Returns false when the active password editor already owns the selection. */
+bool ui_network_tools_wifi_select_owned(
     lv_obj_t *btn,
     const char *ssid,
     char *selected_ssid,

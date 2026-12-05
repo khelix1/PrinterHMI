@@ -75,7 +75,7 @@ Current documentation is checked by `tools/audit/version_audit.sh`.
   configuration.
 - `sdkconfig` records the known-good resolved configuration and should change
   only when an intentional configuration change is reviewed.
-- `partitions.csv` is the only supported partition layout for v7.3.199-dev.
+- `partitions.csv` is the only supported partition layout for v7.3.210-dev.
 - Do not place credentials in either configuration file.
 
 ## Dependency policy
@@ -89,6 +89,44 @@ When changing `main/idf_component.yml`:
 4. Perform the full target test matrix before committing the lockfile.
 
 ## Build diagnostics
+
+Run a named local check from the checkout:
+
+```bash
+python3 tools/audit/verify.py files
+python3 tools/audit/verify.py devices --sanitize
+python3 tools/audit/verify.py popup --sanitize
+python3 tools/audit/verify.py version
+python3 tools/audit/verify.py build
+```
+
+Each action prints the exact command, its output and exit status, then runs
+`git diff --check`. A failure in either step makes the wrapper fail. The Files
+action runs the existing file-list worker fixture. The host actions (`files`, `devices` and
+`popup`) use a native C compiler and managed LVGL sources; pass `--lvgl-dir PATH`
+to use an external LVGL checkout. Each accepts `--sanitize` to build both the
+fixture and LVGL with AddressSanitizer and UndefinedBehaviorSanitizer. These
+checks exercise only the host fixture paths. The `build` action runs the
+firmware build wrapper with no arguments.
+
+### ESP-Clangd
+
+The project’s `.clangd` uses `build-idf6-hosted3/compile_commands.json`. Run the
+canonical build to create or refresh it. With ESP-Clangd 20.1 installed, set
+`ESP_CLANGD` to its executable and `ESP_GCC` to the exact RISC-V GCC executable
+listed in the compilation database for the source file. From the repo root:
+
+```bash
+"$ESP_CLANGD" --check="$PWD/main/files_page_controller.c" --query-driver="$ESP_GCC" --tweaks=none
+```
+
+Use the same executable and `--query-driver` argument for an editor that
+supports a custom clangd. The project config adapts GCC-only flags for
+clangd while retaining the firmware build's defines and SDK include paths.
+`--tweaks=none` skips the smoke test's refactoring probes; ESP-Clangd 20.1
+can report overlapping edits when probing the operand-swap refactoring in macros.
+
+### Firmware size and warnings
 
 After a successful canonical build, inspect that configured build directory:
 
@@ -111,7 +149,7 @@ not reintroduce a machine-specific board-component path.
 
 ## Development and release versions
 
-`version.txt` owns the current build identity: `7.3.199-dev`. Local `X.Y.Z-dev` builds
+`version.txt` owns the current build identity: `7.3.210-dev`. Local `X.Y.Z-dev` builds
 are Development; unlabelled final-version local builds are Custom. CMake accepts `X.Y.Z`, `X.Y.Z-dev` and generated nightly identities.
 Stable release tooling reads the version source and rejects development suffixes
 before build or network publication. Nightly tooling restores the exact original

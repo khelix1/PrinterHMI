@@ -1,5 +1,63 @@
 # Changelog
 
+## [7.3.210-dev] - 2026-12-04
+
+- Drybox Status shows a snapshot with separate Moonraker and Klipper states. Missing hardware, invalid readings, and unavailable printer data show dashes. The tablet address is labeled and is omitted when Wi-Fi has no address.
+
+## [7.3.209-dev] - 2026-12-03
+
+- The Printer page’s filament sensor dialog keeps the live reading above the command feedback when Enable or Disable fails or times out. Runout and later sensor changes remain visible, and a successful retry clears the feedback.
+
+## [7.3.208-dev] - 2026-12-03
+
+- A temperature sensor reporting an invalid value now clears its previous reading in Devices. Updates that omit temperature preserve the reading, and the next valid sample restores it. The drybox center sensor follows the same rule over WebSocket and HTTP.
+
+## [7.3.207-dev] - 2026-12-03
+
+- Count browsable Devices entries in each category and omit object names that cannot be displayed as exact single-line identifiers.
+- Distinguish a missing catalog, an empty category, and a printer change. Return to the top if a catalog refresh removes the current page.
+- Retry live refresh when an existing Devices page is reopened after its timer failed to start.
+
+## [7.3.206-dev] - 2026-12-02
+
+- Label the last reported endstop readings when a query fails without a usable message or reports conflicting states for the same endstop.
+- Collapse repeated identical endstop readings and recover a missing Close action or refresh timer when reopening Live Endstops.
+
+## [7.3.205-dev] - 2026-12-02
+
+- Wrap Studio Dark Tools tiles into a scrollable column on narrow screens.
+- Ignore nested, disabled, and bubbled Tools tile actions.
+- Stop live updates to deleted controls and restore missing tiles on reopen.
+
+## [7.3.204-dev] - 2026-12-01
+
+- Use one Wi-Fi reading per Setup render for the Network details, Review rows, and navigation checkmarks.
+- Keep network and printer names on narrow Welcome and Review screens.
+- Refresh Review after an unsuccessful Finish and identify the missing requirement or save failure.
+
+## [7.3.203-dev] - 2026-12-01
+
+- Keep Network responsive during Wi-Fi scans and discard results after leaving the page.
+- Coordinate Setup scans with Network and release driver records on empty or failed retrieval.
+
+## [7.3.202-dev] - 2026-11-30
+
+- Keep a Wi-Fi password dialog tied to the network it displays until it closes.
+- Focus the password field when the dialog opens and scroll connection errors into view for retry.
+- Give Wi-Fi scan names and signal readings separate space, and release scan records after empty or failed retrievals.
+
+## [7.3.201-dev] - 2026-11-29
+
+- Keep Open and Dismiss tied to the visible notification and fit both actions on narrow screens.
+- Restore missing controls when a notification repeats without adding another Event History entry.
+- Drop a temporary confirmation if its dismiss timer cannot start.
+
+## [7.3.200-dev] - 2026-11-29
+
+- Hold Event History when scrolling back so new events do not move the view.
+- Confirm before clearing recorded events.
+- Restore the history list on reopen or refresh if its widgets were removed.
+
 ## [7.3.199-dev] - 2026-11-28
 
 - Show missing or invalid Drybox readings as unavailable, including humidity outside its physical range.

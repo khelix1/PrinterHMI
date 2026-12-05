@@ -784,20 +784,13 @@ static void network_render_scan_results_impl(
         }
 
         if(ui_theme_is_studio())ui_apply_flat_entry(button);
-        lv_obj_set_width(button, ui_theme_is_studio() ? LV_PCT(100) : 418);
+        lv_obj_set_width(button, LV_PCT(100));
         lv_obj_set_height(button,48);
-
-        lv_obj_set_flex_grow(button, 0);
-
-        lv_obj_set_style_pad_left(
-            button,
-            UI_PAD_CARD,
-            0);
-
-        lv_obj_set_style_pad_right(
-            button,
-            UI_PAD_CARD,
-            0);
+        lv_obj_set_flex_flow(button, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(button, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_hor(button, UI_PAD_CARD, 0);
+        lv_obj_set_style_pad_ver(button, 0, 0);
+        lv_obj_set_style_pad_column(button, 12, 0);
 
         char *ssid_copy =
             named ? malloc(strlen(ssid) + 1) : NULL;
@@ -825,8 +818,8 @@ static void network_render_scan_results_impl(
 
         if (name) {
             lv_label_set_text(name, named ? ssid : ui_text("(hidden network)"));
-            lv_obj_set_width(name, ui_theme_is_studio()
-                ? lv_obj_get_content_width(s_network.networks_list) - 88 - 2 * UI_PAD_CARD - 12 : 286);
+            lv_obj_set_width(name, 0);
+            lv_obj_set_flex_grow(name, 1);
 
             lv_label_set_long_mode(
                 name,
@@ -836,12 +829,6 @@ static void network_render_scan_results_impl(
             lv_obj_set_height(name,lv_obj_get_style_text_font(name,0)->line_height);
 
             ui_apply_label_primary(name);
-
-            lv_obj_align(
-                name,
-                LV_ALIGN_LEFT_MID,
-                0,
-                0);
         }
 
         lv_obj_t *signal =
@@ -857,7 +844,7 @@ static void network_render_scan_results_impl(
                 aps[i].rssi);
 
             lv_label_set_text(signal, rssi);
-            lv_obj_set_width(signal, 88);
+            lv_obj_set_width(signal, LV_SIZE_CONTENT);
 
             ui_apply_text_caption(signal);
 
@@ -869,12 +856,6 @@ static void network_render_scan_results_impl(
             lv_obj_set_style_text_align(
                 signal,
                 LV_TEXT_ALIGN_RIGHT,
-                0);
-
-            lv_obj_align(
-                signal,
-                LV_ALIGN_RIGHT_MID,
-                0,
                 0);
         }
     }

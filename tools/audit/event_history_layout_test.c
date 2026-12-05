@@ -51,7 +51,7 @@ static void flush(lv_display_t *display,const lv_area_t *area,uint8_t *pixels)
 static void capture(int theme)
 {
     const char *folder=getenv("EVENT_HISTORY_SCREENSHOTS");if(!folder)return;
-    lv_obj_scroll_to_y(s_list,0,LV_ANIM_OFF);lv_refr_now(NULL);
+    s_programmatic_scroll=true;lv_obj_scroll_to_y(s_list,0,LV_ANIM_OFF);s_programmatic_scroll=false;lv_refr_now(NULL);
     char path[512];snprintf(path,sizeof(path),"%s/history-theme%d.ppm",folder,theme);
     FILE *file=fopen(path,"wb");assert(file);fprintf(file,"P6\n1024 600\n255\n");
     for(unsigned i=0;i<1024*600;i++) {
@@ -62,6 +62,7 @@ static void capture(int theme)
 }
 static void check_layout(void)
 {
+    s_programmatic_scroll=true;
     lv_obj_update_layout(s_popup);inside(s_popup,lv_screen_active());
     assert(lv_obj_get_style_border_side(lv_obj_get_child(s_popup,0),0)==LV_BORDER_SIDE_BOTTOM);
     lv_obj_t *footer=lv_obj_get_child(s_popup,2);
@@ -81,6 +82,7 @@ static void check_layout(void)
     lv_obj_scroll_to_y(s_list,lv_obj_get_scroll_bottom(s_list),LV_ANIM_OFF);
     lv_obj_update_layout(s_popup);assert(lv_obj_get_scroll_bottom(s_list)<=1);
     lv_obj_get_coords(footer,&after);assert(!memcmp(&before,&after,sizeof(before)));
+    s_programmatic_scroll=false;
 }
 int main(void)
 {
@@ -98,7 +100,8 @@ int main(void)
         event_count=40;refresh_timer_cb(s_refresh_timer);check_layout();assert(lv_obj_get_child_count(s_list)==40);
         if(viewport==0&&density==1&&large)capture(theme);
         lv_obj_t *first=lv_obj_get_child(s_list,0);refresh_timer_cb(s_refresh_timer);assert(first==lv_obj_get_child(s_list,0));
-        follow_cb(NULL);assert(!s_follow_live&&lv_obj_has_state(s_follow_button,LV_STATE_CHECKED));lv_obj_scroll_to_y(s_list,0,LV_ANIM_OFF);
+        lv_obj_send_event(s_list,LV_EVENT_SCROLL_BEGIN,NULL);
+        assert(!s_follow_live&&lv_obj_has_state(s_follow_button,LV_STATE_CHECKED));lv_obj_scroll_to_y(s_list,0,LV_ANIM_OFF);
         sequence++;refresh_timer_cb(s_refresh_timer);assert(s_rendered_sequence==100&&first==lv_obj_get_child(s_list,0));
         ui_event_history_popup_show();assert(!s_follow_live&&first==lv_obj_get_child(s_list,0));
         lv_obj_t *retained=lv_obj_get_child(s_list,1);
@@ -110,13 +113,21 @@ int main(void)
         sequence+=40;refresh_timer_cb(s_refresh_timer);
         assert(s_rendered_sequence==141 && lv_obj_get_child_count(s_list)==40);
         assert(!lv_obj_get_user_data(lv_obj_get_child(s_list,0)));
-        clear_cb(NULL);assert(!event_count&&lv_obj_get_child_count(s_list)==1);check_layout();
+        lv_obj_delete(lv_obj_get_child(s_list,0));refresh_timer_cb(NULL);
+        assert(lv_obj_get_child_count(s_list)==40&&s_rendered_sequence==141);
+        clear_cb(NULL);assert(s_clear_review&&event_count==40);
+        lv_obj_t *review=s_clear_review;clear_cb(NULL);assert(s_clear_review==review);
+        clear_cancel_cb(NULL);assert(!s_clear_review&&event_count==40);
+        clear_cb(NULL);lv_obj_add_state(s_clear_accept,LV_STATE_DISABLED);clear_accept_cb(NULL);
+        assert(s_clear_review&&event_count==40);lv_obj_remove_state(s_clear_accept,LV_STATE_DISABLED);
+        clear_accept_cb(NULL);assert(!event_count&&!s_clear_review&&lv_obj_get_child_count(s_list)==1);check_layout();
         lv_obj_delete(s_popup);assert(!s_popup&&!s_list&&!s_refresh_timer&&!s_follow_button);
         event_count=2;sequence++;ui_event_history_popup_show();read_hook=1;sequence++;refresh_timer_cb(NULL);assert(!s_popup&&!s_list&&!s_refresh_timer);
         ui_event_history_popup_show();read_hook=2;sequence++;refresh_timer_cb(NULL);assert(s_popup&&s_list&&s_refresh_timer);refresh_timer_cb(NULL);assert(lv_obj_get_child_count(s_list)==2);
-        read_hook=3;sequence++;refresh_timer_cb(NULL);assert(s_popup&&s_list);read_hook=4;sequence++;refresh_timer_cb(NULL);assert(s_popup&&!s_list&&!s_refresh_timer);ui_event_history_popup_close();
-        ui_event_history_popup_show();lv_obj_delete(s_follow_button);assert(!s_follow_button);follow_cb(NULL);refresh_timer_cb(NULL);clear_hook=1;clear_cb(NULL);assert(!s_popup&&!s_list&&!s_refresh_timer);
-        ui_event_history_popup_show();ui_event_history_popup_close();assert(!s_popup&&!s_refresh_timer);
+        read_hook=3;sequence++;refresh_timer_cb(NULL);assert(s_popup&&s_list);read_hook=4;sequence++;refresh_timer_cb(NULL);assert(s_popup&&!s_list&&!s_refresh_timer);
+        ui_event_history_popup_show();assert(s_popup&&s_list&&s_refresh_timer);
+        lv_obj_delete(s_follow_button);assert(!s_follow_button);follow_cb(NULL);refresh_timer_cb(NULL);clear_hook=1;clear_cb(NULL);clear_accept_cb(NULL);assert(!s_popup&&!s_list&&!s_refresh_timer);
+        ui_event_history_popup_show();clear_cb(NULL);ui_event_history_popup_close();assert(!s_popup&&!s_refresh_timer&&!s_clear_review);
     }
     event_count=2;sequence++;
     reject_history_timer=true;ui_event_history_popup_show();reject_history_timer=false;

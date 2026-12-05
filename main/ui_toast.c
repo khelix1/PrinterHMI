@@ -156,10 +156,18 @@ static void dismiss_current_notice(void)
     close_surface();
     if(expected==s_surface_epoch && s_notice_count && !s_toast)render_notice();
 }
+static bool notice_action_clicked(lv_event_t *event, lv_obj_t *button)
+{
+    return s_toast && button && s_notice_count && !s_notice_dispatching &&
+        s_displayed_notice == s_notices[0].serial &&
+        !lv_obj_has_state(button, LV_STATE_DISABLED) &&
+        (!event || (lv_event_get_code(event) == LV_EVENT_CLICKED &&
+            lv_event_get_target_obj(event) == button && lv_event_get_current_target_obj(event) == button));
+}
+
 static void open_notice(lv_event_t *event)
 {
-    if(!s_toast || !s_notice_body || !s_notice_open || !s_notice_count || s_notice_dispatching || lv_obj_has_state(s_notice_open,LV_STATE_DISABLED) ||
-        (event && (lv_event_get_code(event)!=LV_EVENT_CLICKED || lv_event_get_target_obj(event)!=s_notice_open)))return;
+    if (!s_notice_body || !notice_action_clicked(event, s_notice_open)) return;
     notice_t notice=s_notices[0];
     void(*chooser)(void)=s_printer_chooser_action;
     if(notice.destination==NOTICE_OPEN_PRINTERS){
@@ -168,7 +176,8 @@ static void open_notice(lv_event_t *event)
     }
     if(notice.owner!=moonraker_config_generation() || notice.destination<0 || notice.destination>=UI_SHELL_PAGE_COUNT){
         lv_obj_t *body=s_notice_body;
-        if(body)ui_popup_feedback(body,UI_STATUS_WARNING,"PRINTER CHANGED","Printer context changed. Open Console from the sidebar for the printer named in this notice.");
+        if(body)ui_popup_feedback(body,UI_STATUS_WARNING,"PRINTER CHANGED",
+            "Select the printer named in this notice, then open the relevant page from the sidebar.");
         return;
     }
     s_notice_dispatching=true;
@@ -183,8 +192,7 @@ static void open_notice(lv_event_t *event)
 }
 static void dismiss_notice(lv_event_t *event)
 {
-    if(!s_toast || !s_notice_dismiss || !s_notice_count || s_notice_dispatching || lv_obj_has_state(s_notice_dismiss,LV_STATE_DISABLED) ||
-        (event && (lv_event_get_code(event)!=LV_EVENT_CLICKED || lv_event_get_target_obj(event)!=s_notice_dismiss)))return;
+    if (!notice_action_clicked(event, s_notice_dismiss)) return;
     s_notice_dispatching=true;dismiss_current_notice();s_notice_dispatching=false;
 }
 
@@ -204,8 +212,10 @@ static void render_notice_content(bool rebuild)
 {
     /* Queue changes behind the displayed item must not destroy its buttons
      * or reset its scroll position, including during a press. */
-    if (!rebuild && s_toast && s_notice_count &&
-        s_displayed_notice == s_notices[0].serial) {
+    const bool links = s_notice_count &&
+        (s_notices[0].destination >= 0 || s_notices[0].destination == NOTICE_OPEN_PRINTERS);
+    if (!rebuild && s_toast && s_notice_count && s_notice_body && s_notice_count_label &&
+        s_notice_dismiss && (!links || s_notice_open) && s_displayed_notice == s_notices[0].serial) {
         update_notice_queue_labels();
         return;
     }
@@ -241,28 +251,39 @@ static void render_notice_content(bool rebuild)
     text(body, notice->printer, UI_FONT_CAPTION, UI_TEXT_DIM);
     text(body, notice->title, UI_FONT_BODY_LARGE, ui_status_color(notice->kind));
     text(body, notice->detail, UI_FONT_BODY, UI_TEXT);
+    bool compact = width < 380;
     lv_obj_t *footer = column(s_toast);
     lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    s_notice_count_label = text(footer, "", UI_FONT_CAPTION, UI_TEXT_DIM);
+    if (compact) lv_obj_set_style_pad_column(footer, 8, 0);
+    s_notice_count_label = text(compact ? body : footer, "", UI_FONT_CAPTION, UI_TEXT_DIM);
     notification_field_own(s_notice_count_label);
-    lv_obj_set_width(s_notice_count_label, 0);
-    lv_obj_set_flex_grow(s_notice_count_label, 1);
+    if (!compact) {
+        lv_obj_set_width(s_notice_count_label, 0);
+        lv_obj_set_flex_grow(s_notice_count_label, 1);
+    }
     update_notice_queue_labels();
     if(notice->destination>=0 || notice->destination==NOTICE_OPEN_PRINTERS) {
-        const char *name=notice->destination==NOTICE_OPEN_PRINTERS ? "OPEN PRINTERS" : notice->destination==UI_SHELL_PAGE_CONSOLE ? "OPEN CONSOLE" : notice->destination==UI_SHELL_PAGE_PRINTER ? "OPEN PRINTER" : "OPEN PAGE";
-        lv_obj_t *open=ui_button_create(footer,UI_BUTTON_OUTLINED,name);
-        lv_obj_set_size(open,144,48);
-        ui_text_fit_single_line(lv_obj_get_child(open,0),UI_FONT_BODY);
-        s_notice_open=open;notification_field_own(open);
-        lv_obj_add_event_cb(open,open_notice,LV_EVENT_CLICKED,NULL);
+        const char *name = notice->destination == NOTICE_OPEN_PRINTERS ? "Open Printers" :
+            notice->destination == UI_SHELL_PAGE_CONSOLE ? "Open Console" :
+            notice->destination == UI_SHELL_PAGE_PRINTER ? "Open Printer" : "Open Page";
+        s_notice_open = ui_button_create(footer, UI_BUTTON_OUTLINED, name);
+        if (s_notice_open) {
+            lv_obj_set_size(s_notice_open, compact ? 0 : 144, 48);
+            if (compact) lv_obj_set_flex_grow(s_notice_open, 1);
+            notification_field_own(s_notice_open);
+            lv_obj_add_event_cb(s_notice_open, open_notice, LV_EVENT_CLICKED, NULL);
+        }
     }
-    lv_obj_t *close = ui_button_create(footer, UI_BUTTON_CLOSE, "DISMISS");
-    lv_obj_set_size(close, 128, 48);
-    s_notice_dismiss=close;notification_field_own(close);
-    lv_obj_add_event_cb(close, dismiss_notice, LV_EVENT_CLICKED, NULL);
-    ui_text_fit_single_line(lv_obj_get_child(close, 0), UI_FONT_BODY_LARGE);
-    lv_label_set_long_mode(lv_obj_get_child(close, 0), LV_LABEL_LONG_CLIP);
+    s_notice_dismiss = ui_button_create(footer, UI_BUTTON_CLOSE, "Dismiss");
+    if (s_notice_dismiss) {
+        lv_obj_set_size(s_notice_dismiss, compact && s_notice_open ? 0 : 128, 48);
+        if (compact && s_notice_open) lv_obj_set_flex_grow(s_notice_dismiss, 1);
+        notification_field_own(s_notice_dismiss);
+        lv_obj_add_event_cb(s_notice_dismiss, dismiss_notice, LV_EVENT_CLICKED, NULL);
+    }
+    if (s_notice_open) ui_text_fit_single_line(lv_obj_get_child(s_notice_open, 0), UI_FONT_BODY);
+    if (s_notice_dismiss) ui_text_fit_single_line(lv_obj_get_child(s_notice_dismiss, 0), UI_FONT_BODY_LARGE);
 }
 static void render_notice(void) { render_notice_content(false); }
 
@@ -311,6 +332,7 @@ static void toast_show_named(ui_status_kind_t kind, const char *title, const cha
         text(s_toast, title ? title : "", UI_FONT_BODY_LARGE, ui_status_color(kind));
         s_timer = lv_timer_create(toast_timer_cb, 2600, NULL);
         if (s_timer) lv_timer_set_repeat_count(s_timer, 1);
+        else close_surface();
         return;
     }
     notice_t notice = {.kind = kind, .profile_index = profile_index, .destination = destination, .owner = moonraker_config_generation(), .essential = essential, .connection = connection};
@@ -320,7 +342,7 @@ static void toast_show_named(ui_status_kind_t kind, const char *title, const cha
     for (unsigned i = 0; i < s_notice_count; ++i) {
         if (s_notices[i].connection == connection && s_notices[i].kind == kind && s_notices[i].profile_index==profile_index && s_notices[i].destination==destination && s_notices[i].owner==notice.owner && !strcmp(s_notices[i].title, notice.title) &&
             !strcmp(s_notices[i].detail, notice.detail) && !strcmp(s_notices[i].printer, notice.printer)) {
-            if (!s_toast) render_notice();
+            render_notice();
             return;
         }
     }

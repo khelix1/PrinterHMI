@@ -19,7 +19,14 @@ bool custom_theme_accent_override(uint8_t a,uint32_t *b){(void)a;(void)b;return 
 bool custom_theme_surface_opacity(uint8_t *a){(void)a;return false;}
 static bool connected=true,klipper_ready=true;static const char *test_printer_state="ready";
 static uint32_t test_job_revision;
-void moonraker_state_snapshot(moonraker_state_t *s){memset(s,0,sizeof(*s));s->print_job_revision=test_job_revision;s->moonraker_ok=connected;s->live_data_ok=klipper_ready;snprintf(s->printer_state,sizeof(s->printer_state),"%s",test_printer_state);}
+#if defined(TEST_TOOLS)
+static void (*tools_after_snapshot)(void);
+#endif
+void moonraker_state_snapshot(moonraker_state_t *s){memset(s,0,sizeof(*s));s->print_job_revision=test_job_revision;s->moonraker_ok=connected;s->live_data_ok=klipper_ready;snprintf(s->printer_state,sizeof(s->printer_state),"%s",test_printer_state);
+#if defined(TEST_TOOLS)
+ if(tools_after_snapshot)tools_after_snapshot();
+#endif
+}
 static uint32_t config_generation=1;
 uint32_t moonraker_config_generation(void){return config_generation;}
 #ifdef TEST_FILES
@@ -124,7 +131,54 @@ static void lighting_visibility_checks(void)
  test_light=(case_lighting_snapshot_t){.generation=config_generation};tools_connection_refresh(NULL);assert(lv_obj_has_flag(s_lighting_button,LV_OBJ_FLAG_HIDDEN));
  test_light.discovered=test_light.available=true;tools_connection_refresh(NULL);
 }
-static void run(int width){reject_tools_timer=true;ui_tools_show();reject_tools_timer=false;assert(s_root&&!s_connection_timer&&strstr(lv_label_get_text(s_body_labels[0]),"Reopen Tools"));ui_tools_show();assert(s_root&&s_connection_timer&&!strstr(lv_label_get_text(s_body_labels[0]),"Reopen Tools"));ui_tools_hide();test_light=(case_lighting_snapshot_t){0};ui_tools_set_lighting_callback(lighting_open_fixture);ui_tools_show();connected=false;tools_connection_refresh(NULL);assert(strstr(lv_label_get_text(s_body_labels[0]),"Offline"));lv_obj_update_layout(s_root);cards(s_tiles);connected=true;tools_connection_refresh(NULL);lv_obj_set_width(s_root,width);lv_obj_update_layout(s_root);if(!ui_theme_is_studio())cards(s_tiles);else {inside(s_tiles,s_root);cards(s_tiles);}assert(lv_obj_get_child_count(s_tiles)==4);assert(s_lighting_button);lighting_visibility_checks();inside(s_lighting_button,s_root);unsigned old_lighting=lighting_opens;lv_obj_send_event(s_lighting_button,LV_EVENT_CLICKED,NULL);assert(lighting_opens==old_lighting+1);tools_symbol_check();tools_divider_check();if(!ui_theme_is_studio()){inside(s_banner,s_root);for(unsigned i=0;i<lv_obj_get_child_count(s_banner);i++)inside(lv_obj_get_child(s_banner,i),s_banner);}snapshot(s_root);ui_tools_hide();assert(!s_root && !s_tiles && !s_center_rule);}
+static void replace_tools_page(void)
+{
+ tools_after_snapshot=NULL;
+ ui_tools_hide();
+ connected=true;
+ ui_tools_show();
+}
+static unsigned tile_opens;
+static lv_obj_t *clicked_tile;
+static void open_tile_fixture(void)
+{
+ ++tile_opens;
+ if (tile_opens == 1) lv_obj_send_event(clicked_tile,LV_EVENT_CLICKED,NULL);
+}
+static void tools_navigation_checks(void)
+{
+ ui_tools_set_callbacks(open_tile_fixture,NULL,NULL,NULL);
+ clicked_tile=lv_obj_get_child(s_tiles,0);
+ tile_opens=0;
+ lv_obj_send_event(clicked_tile,LV_EVENT_CLICKED,NULL);
+ assert(tile_opens==1);
+ lv_obj_add_state(clicked_tile,LV_STATE_DISABLED);
+ lv_obj_send_event(clicked_tile,LV_EVENT_CLICKED,NULL);
+ lv_obj_remove_state(clicked_tile,LV_STATE_DISABLED);
+ lv_obj_add_flag(s_body_labels[0],LV_OBJ_FLAG_EVENT_BUBBLE);
+ lv_obj_send_event(s_body_labels[0],LV_EVENT_CLICKED,NULL);
+ assert(tile_opens==1);
+ lv_obj_delete(s_body_labels[0]);
+ assert(!s_body_labels[0]);
+ tools_connection_refresh(NULL);ui_tools_show();
+ assert(s_connection_timer && s_body_labels[0] && lv_obj_get_child_count(s_tiles)==4);
+ lv_obj_delete(s_tiles);assert(!s_tiles && !s_body_labels[3]);
+ tools_connection_refresh(NULL);ui_tools_show();
+ assert(s_connection_timer && s_tiles && lv_obj_get_child_count(s_tiles)==4);
+ connected=false;
+ tools_after_snapshot=replace_tools_page;
+ tools_connection_refresh(NULL);
+ assert(!strcmp(lv_label_get_text(s_body_labels[0]),s_descriptions[0]));
+ ui_tools_set_callbacks(NULL,NULL,NULL,NULL);
+}
+static void run(int width){reject_tools_timer=true;ui_tools_show();reject_tools_timer=false;assert(s_root&&!s_connection_timer&&strstr(lv_label_get_text(s_body_labels[0]),"Reopen Tools"));ui_tools_show();assert(s_root&&s_connection_timer&&!strstr(lv_label_get_text(s_body_labels[0]),"Reopen Tools"));ui_tools_hide();test_light=(case_lighting_snapshot_t){0};ui_tools_set_lighting_callback(lighting_open_fixture);ui_tools_show();connected=false;tools_connection_refresh(NULL);assert(strstr(lv_label_get_text(s_body_labels[0]),"Offline"));lv_obj_update_layout(s_root);cards(s_tiles);connected=true;tools_connection_refresh(NULL);lv_obj_set_width(s_root,width);lv_obj_update_layout(s_root);if(!ui_theme_is_studio())cards(s_tiles);else {inside(s_tiles,s_root);cards(s_tiles);}assert(lv_obj_get_child_count(s_tiles)==4);assert(s_lighting_button);lighting_visibility_checks();inside(s_lighting_button,s_root);unsigned old_lighting=lighting_opens;lv_obj_send_event(s_lighting_button,LV_EVENT_CLICKED,NULL);assert(lighting_opens==old_lighting+1);tools_symbol_check();tools_divider_check();if(!ui_theme_is_studio()){inside(s_banner,s_root);for(unsigned i=0;i<lv_obj_get_child_count(s_banner);i++)inside(lv_obj_get_child(s_banner,i),s_banner);}snapshot(s_root);
+ if(width<=640){
+  lv_obj_t *last=lv_obj_get_child(s_tiles,3);
+  assert(lv_obj_get_scroll_bottom(s_tiles)>0);
+  lv_obj_scroll_to_view(last,LV_ANIM_OFF);lv_obj_update_layout(s_root);
+  inside(last,s_tiles);
+ }
+ tools_navigation_checks();ui_tools_hide();assert(!s_root && !s_tiles && !s_center_rule);}
 #elif defined(TEST_FILES)
 #include "ui_page_state.c"
 static bool reject_file_detail_name,reject_file_detail_popup;
@@ -663,6 +717,12 @@ static void run(int width){
  ui_network_render_scan_results(aps,6,8,selected_cb);lv_obj_update_layout(s_network.root);
  assert(lv_obj_get_child_count(s_network.networks_list)==6);
  cards(s_network.networks_list);
+ lv_obj_t *first = lv_obj_get_child(s_network.networks_list, 0);
+ lv_obj_t *name = lv_obj_get_child(first, 0), *signal = lv_obj_get_child(first, 1);
+ inside(name, first);inside(signal, first);
+ lv_area_t name_area, signal_area;
+ lv_obj_get_coords(name, &name_area);lv_obj_get_coords(signal, &signal_area);
+ assert(lv_obj_get_width(name) > 0 && name_area.x2 < signal_area.x1);
  lv_obj_send_event(lv_obj_get_child(s_network.networks_list,0),LV_EVENT_CLICKED,NULL);assert(!strcmp(picked,(char *)aps[0].ssid));
  snapshot(s_network.root);
  ui_network_render_scan_results(NULL,0,0,selected_cb);assert(lv_obj_get_child_count(s_network.networks_list)==1);
@@ -916,9 +976,24 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
  if(getenv("FILES_SCROLL_DIAGNOSTIC")){lv_display_delete(d);lv_deinit();return 0;}
 #endif
  for(unsigned custom=0;custom<2;custom++)for(unsigned theme=0;theme<5;theme++)for(unsigned density=0;density<3;density++)for(unsigned large=0;large<2;large++)for(unsigned w=0;w<3;w++){
+#if defined(TEST_TOOLS)
+  if(theme==UI_THEME_STUDIO_DARK && custom)continue;
+#else
   if(theme==UI_THEME_STUDIO_DARK&&(w||custom))continue;
+#endif
   custom_tokens=custom;theme_case=theme;density_case=density;large_case=large;width_case=w;ui_theme_set_active((ui_theme_id_t)theme);ui_theme_set_density((ui_density_id_t)density);ui_theme_set_accessibility((ui_accessibility_t){.large_text=large});run((int[]){theme==UI_THEME_STUDIO_DARK?976:854,640,480}[w]);
  }
+#if defined(TEST_TOOLS)
+ lv_display_set_resolution(d,480,400);
+ ui_theme_set_active(UI_THEME_STUDIO_DARK);
+ ui_tools_show();lv_obj_update_layout(s_root);
+ inside(s_root,lv_screen_active());inside(s_tiles,s_root);
+ lv_obj_t *last=lv_obj_get_child(s_tiles,3);
+ lv_obj_scroll_to_view(last,LV_ANIM_OFF);
+ lv_obj_update_layout(s_root);
+ assert(lv_obj_get_scroll_top(s_tiles)>0);
+ inside(last,s_tiles);ui_tools_hide();
+#endif
 #if defined(TEST_FILES)
  for(unsigned viewport=0;viewport<2;viewport++)for(unsigned theme=0;theme<5;theme++)for(unsigned density=0;density<3;density++)for(unsigned large=0;large<2;large++){
   lv_display_set_resolution(d,viewport?480:640,400);ui_theme_set_active(theme);ui_theme_set_density(density);ui_theme_set_accessibility((ui_accessibility_t){.large_text=large});

@@ -21,6 +21,7 @@ void ui_drybox_set_callbacks(
     ui_drybox_command_cb_t command_cb,
     ui_drybox_status_cb_t status_cb);
 
+void ui_drybox_show_status(const char *tablet_ip);
 void ui_drybox_show(void);
 void ui_drybox_hide(void);
 void ui_drybox_refresh(void);

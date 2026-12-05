@@ -20,6 +20,16 @@
 static void lighting_layout(void);
 static ui_tools_open_cb_t s_lighting_callback;
 static lv_obj_t *s_lighting_button;
+static bool s_opening;
+static uint32_t s_page_epoch;
+static void open_destination(ui_tools_open_cb_t callback)
+{
+    if (!callback || s_opening) return;
+    s_opening = true;
+    callback();
+    s_opening = false;
+}
+
 static bool lighting_detected(void)
 {
     uint32_t owner=moonraker_config_generation();
@@ -31,7 +41,12 @@ static bool lighting_detected(void)
 static void lighting_visibility_refresh(void)
 {
     if(!s_lighting_button)return;
-    if(s_lighting_callback && lighting_detected())
+    uint32_t epoch = s_page_epoch;
+    bool visible = s_lighting_callback && lighting_detected();
+    if (epoch != s_page_epoch || !s_lighting_button) return;
+    bool hidden = lv_obj_has_flag(s_lighting_button, LV_OBJ_FLAG_HIDDEN);
+    if (hidden != visible) return;
+    if(visible)
         lv_obj_remove_flag(s_lighting_button,LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_lighting_button,LV_OBJ_FLAG_HIDDEN);
     lighting_layout();
@@ -42,10 +57,13 @@ static void lighting_deleted(lv_event_t *event)
 }
 static void lighting_cb(lv_event_t *event)
 {
+    uint32_t epoch = s_page_epoch;
     if(lv_event_get_code(event)==LV_EVENT_CLICKED &&
-       lv_event_get_target_obj(event)==s_lighting_button && s_lighting_callback &&
-       !lv_obj_has_flag(s_lighting_button,LV_OBJ_FLAG_HIDDEN) && lighting_detected())
-        s_lighting_callback();
+       lv_event_get_target_obj(event)==s_lighting_button &&
+       lv_event_get_current_target_obj(event)==s_lighting_button && s_lighting_callback &&
+       !lv_obj_has_state(s_lighting_button,LV_STATE_DISABLED) &&
+       !lv_obj_has_flag(s_lighting_button,LV_OBJ_FLAG_HIDDEN) && lighting_detected() && epoch==s_page_epoch && s_lighting_button)
+        open_destination(s_lighting_callback);
 }
 void ui_tools_set_lighting_callback(ui_tools_open_cb_t callback){s_lighting_callback=callback;}
 static void lighting_button_create(lv_obj_t *parent)
@@ -86,13 +104,24 @@ static void lighting_layout(void)
 
 static lv_obj_t *s_body_labels[4];
 static lv_timer_t *s_connection_timer;
+static void tools_field_deleted(lv_event_t *event)
+{
+    lv_obj_t **field = lv_event_get_user_data(event);
+    if (lv_event_get_target_obj(event) == *field) *field = NULL;
+}
+static void watch_field(lv_obj_t **field)
+{
+    lv_obj_add_event_cb(*field, tools_field_deleted, LV_EVENT_DELETE, field);
+}
+
 static const char *const s_descriptions[]={"Tune and validate your printer.","Probe and visualize the bed surface.","Inspect devices and live readings.","Run available printer macros."};
 static void tools_connection_refresh(lv_timer_t *timer)
 {
     if(!s_root || (timer && timer!=s_connection_timer))return;
+    uint32_t epoch = s_page_epoch;
     lighting_visibility_refresh();
     moonraker_state_t state;moonraker_state_snapshot(&state);
-    for(unsigned i=0;i<4;i++) {
+    for(unsigned i=0;i<4 && epoch==s_page_epoch;i++) {
         const char *reason=!s_connection_timer?"Live status unavailable. Reopen Tools.":
             i<2?printer_idle_reason(&state):printer_connection_reason(&state);
         ui_value_set_text(s_body_labels[i],reason[0]?reason:s_descriptions[i]);
@@ -102,6 +131,7 @@ static ui_tools_open_cb_t s_callbacks[4];
 
 static void tools_deleted(lv_event_t *event){
     if(lv_event_get_target_obj(event)!=s_root)return;
+    ++s_page_epoch;
     if(s_connection_timer)lv_timer_delete(s_connection_timer);
     s_connection_timer=NULL;s_lighting_button=NULL;s_root=NULL;s_tiles=NULL;s_center_rule=NULL;s_banner=NULL;
     for(unsigned i=0;i<4;i++)s_body_labels[i]=NULL;
@@ -110,10 +140,13 @@ static void tools_deleted(lv_event_t *event){
 static void tile_cb(lv_event_t *event)
 {
     int index = (int)(intptr_t)lv_event_get_user_data(event);
-    if (lv_event_get_code(event) == LV_EVENT_CLICKED &&
-        index >= 0 && index < 4 && s_callbacks[index]) {
-        s_callbacks[index]();
-    }
+    lv_obj_t *target = lv_event_get_target_obj(event);
+    if (lv_event_get_code(event) != LV_EVENT_CLICKED || index < 0 || index >= 4 ||
+        target != lv_event_get_current_target_obj(event) || !s_tiles ||
+        lv_obj_get_parent(target) != s_tiles || !s_body_labels[index] ||
+        lv_obj_get_parent(s_body_labels[index]) != target ||
+        lv_obj_has_state(target, LV_STATE_DISABLED) || lv_obj_has_flag(target, LV_OBJ_FLAG_HIDDEN)) return;
+    open_destination(s_callbacks[index]);
 }
 
 static void add_tile(const char *icon, lv_color_t icon_color,
@@ -134,8 +167,6 @@ static void add_tile(const char *icon, lv_color_t icon_color,
     lv_obj_set_grid_dsc_array(button, columns, rows);
     lv_obj_clear_flag(button, LV_OBJ_FLAG_SCROLLABLE);
     if (ui_theme_is_studio()) {
-        lv_obj_set_size(button, 480, 168);
-        lv_obj_set_pos(button, (index % 2) * 496, (index / 2) * 184);
         lv_obj_set_style_min_height(button, 168, 0);
         lv_obj_set_style_pad_all(button, 16, 0);
         lv_obj_set_style_pad_column(button, 16, 0);
@@ -158,6 +189,7 @@ static void add_tile(const char *icon, lv_color_t icon_color,
 
     lv_obj_t *body_label = lv_label_create(button);
     s_body_labels[index]=body_label;
+    watch_field(&s_body_labels[index]);
     lv_label_set_text(body_label, body);
     ui_apply_text_body(body_label);
 
@@ -221,6 +253,10 @@ static void tools_size_changed(lv_event_t *event)
 {
     (void)event;
     if (!s_tiles) return;
+    if (ui_theme_is_studio()) {
+        lv_obj_set_size(s_tiles, LV_PCT(100), lv_obj_get_content_height(s_root)-56);
+        return;
+    }
     int32_t width=lv_obj_get_content_width(s_root)-40;
     if(width>UI_PAGE_RAIL_WIDTH)width=UI_PAGE_RAIL_WIDTH;
     if(s_banner){
@@ -232,33 +268,18 @@ static void tools_size_changed(lv_event_t *event)
     lighting_layout();
 }
 
-static void tools_style_scroll_surface(void)
-{
-    ui_apply_scroll_surface(s_tiles);
-}
-
-static void studio_tools_create(void)
-{
-    studio_text(s_root,"Tools",0,0,976,UI_FONT_TITLE,UI_TEXT);
-    s_tiles=studio_plane(s_root,0,56,976,368);
-    tools_style_scroll_surface();
-    add_tile(LV_SYMBOL_REFRESH, UI_OK_BRIGHT,
-             "Calibration", "Tune and validate your printer.", 0);
-    add_tile(LV_SYMBOL_IMAGE, UI_ACCENT_BRIGHT,
-             "Bed mesh", "Probe and visualize the bed surface.", 1);
-    add_tile(LV_SYMBOL_CHARGE, UI_WARN,
-             "Devices", "Inspect devices and live readings.", 2);
-    add_tile(LV_SYMBOL_PLAY, UI_OK_BRIGHT,
-             "Macros", "Run available printer macros.", 3);
-}
-
 void ui_tools_show(void)
 {
+    if (s_root && (!s_tiles || !s_body_labels[0] || !s_body_labels[1] ||
+        !s_body_labels[2] || !s_body_labels[3] || (!ui_theme_is_studio() && !s_banner))) {
+        lv_obj_delete(s_root);
+    }
     if (s_root) {
+        if (!s_lighting_button) lighting_button_create(s_root);
         if(!s_connection_timer)s_connection_timer=lv_timer_create(tools_connection_refresh,250,NULL);
-        tools_connection_refresh(NULL);
         lv_obj_clear_flag(s_root, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(s_root);
+        tools_connection_refresh(NULL);
         return;
     }
 
@@ -268,21 +289,34 @@ void ui_tools_show(void)
     lv_obj_set_pos(s_root, UI_PAGE_ROOT_X, UI_PAGE_ROOT_Y);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
     ui_apply_root_style(s_root);
-    if(ui_theme_is_studio()){studio_tools_create();lighting_button_create(s_root);tools_rule_create();s_connection_timer=lv_timer_create(tools_connection_refresh,250,NULL);tools_connection_refresh(NULL);return;}
-    s_banner=ui_create_operator_page_header(s_root,"Tools",
-        "Calibration and operator utilities",UI_PAGE_RAIL_WIDTH);
-
-    s_tiles = lv_obj_create(s_root);
-    ui_apply_surface_role(s_tiles, UI_SURFACE_TRANSPARENT);
-    tools_style_scroll_surface();
+    bool studio = ui_theme_is_studio();
+    if (studio) {
+        /* Keep the standard tablet margins when the display is narrower. */
+        int width = lv_display_get_horizontal_resolution(lv_obj_get_display(s_root)) - 48;
+        if (width > 0 && width < 976) lv_obj_set_width(s_root, width);
+        int height = lv_display_get_vertical_resolution(lv_obj_get_display(s_root)) - 176;
+        if (height > 56 && height < 424) lv_obj_set_height(s_root, height);
+        studio_text(s_root, "Tools", 0, 0, LV_PCT(100), UI_FONT_TITLE, UI_TEXT);
+        s_tiles = studio_plane(s_root, 0, 56, LV_PCT(100), 368);
+    } else {
+        s_banner = ui_create_operator_page_header(s_root,"Tools",
+            "Calibration and operator utilities",UI_PAGE_RAIL_WIDTH);
+        watch_field(&s_banner);
+        s_tiles = lv_obj_create(s_root);
+        ui_apply_surface_role(s_tiles, UI_SURFACE_TRANSPARENT);
+        lv_obj_set_pos(s_tiles, 20, 122);
+    }
+    watch_field(&s_tiles);
+    ui_apply_scroll_surface(s_tiles);
     lv_obj_set_style_pad_all(s_tiles, 0, 0);
-    lv_obj_set_pos(s_tiles, 20, 122);
-    lv_obj_set_size(s_tiles, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_max_width(s_tiles, UI_PAGE_ROOT_WIDTH - 40, 0);
-    lv_obj_set_style_max_height(s_tiles, UI_PAGE_ROOT_HEIGHT - 142, 0);
+    lv_obj_add_flag(s_tiles, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(s_tiles, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_tiles, LV_SCROLLBAR_MODE_OFF);
     ui_responsive_cards(s_tiles, 340);
+    if (studio) {
+        lv_obj_set_style_pad_column(s_tiles, 16, 0);
+        lv_obj_set_style_pad_row(s_tiles, 16, 0);
+    }
     lv_obj_add_event_cb(s_root, tools_size_changed, LV_EVENT_SIZE_CHANGED, NULL);
     lv_obj_update_layout(s_root);
     tools_size_changed(NULL);
@@ -303,13 +337,8 @@ void ui_tools_show(void)
 
 void ui_tools_hide(void)
 {
-    if(s_connection_timer)lv_timer_delete(s_connection_timer);
-    s_connection_timer=NULL;
-    for(unsigned i=0;i<4;i++)s_body_labels[i]=NULL;
     /* Reopen under the current theme/density, as Files and Macros do. */
     if (s_root) lv_obj_delete(s_root);
-    s_root = NULL;
-    s_tiles = s_center_rule = NULL;
     ui_shell_raise_topbar();
     ui_shell_raise_nav();
 }

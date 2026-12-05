@@ -14,6 +14,7 @@ static void fail_locked(int64_t now, const char *message)
 {
     s_status.updated_us = now;
     s_status.waiting = false;
+    if (!message || !message[0]) message = "Endstop query failed. Retrying...";
     snprintf(s_status.error, sizeof(s_status.error), "%s", message);
 }
 
@@ -70,8 +71,10 @@ bool endstop_status_controller_merge(const struct cJSON *root, uint32_t generati
     const cJSON *error = cJSON_GetObjectItemCaseSensitive(root, "error");
     if (!cJSON_IsObject(result) || error) {
         const cJSON *message = cJSON_GetObjectItemCaseSensitive(error, "message");
-        snprintf(next.error, sizeof(next.error), "%s",
-            cJSON_IsString(message) ? message->valuestring : "Endstop query failed.");
+        if (cJSON_IsString(message)) {
+            const char *detail = message->valuestring + strspn(message->valuestring, " \r\n\t");
+            snprintf(next.error, sizeof(next.error), "%s", detail);
+        }
     } else {
         const cJSON *entry;
         bool invalid = false;
@@ -82,16 +85,25 @@ bool endstop_status_controller_merge(const struct cJSON *root, uint32_t generati
                 invalid = true;
                 continue;
             }
+            bool triggered = !strcmp(entry->valuestring, "TRIGGERED");
+            size_t index = 0;
+            while (index < next.count && strcmp(next.items[index].name, entry->string)) ++index;
+            if (index < next.count) {
+                if (next.items[index].triggered != triggered) {
+                    snprintf(next.error, sizeof(next.error), "Conflicting readings for %s. Retrying...", entry->string);
+                    break;
+                }
+                continue;
+            }
             if (next.count == ENDSTOP_STATUS_MAX) { next.truncated = true; continue; }
-            snprintf(next.items[next.count].name, ENDSTOP_STATUS_NAME_MAX, "%s", entry->string);
-            next.items[next.count++].triggered = !strcmp(entry->valuestring, "TRIGGERED");
+            snprintf(next.items[index].name, ENDSTOP_STATUS_NAME_MAX, "%s", entry->string);
+            next.items[index].triggered = triggered;
+            ++next.count;
         }
-        if (invalid && !next.count) {
+        if (invalid && !next.count)
             snprintf(next.error, sizeof(next.error), "No valid endstop readings in the reply. Retrying...");
-        } else {
-            next.truncated |= invalid;
-            next.valid = true;
-        }
+        next.truncated |= invalid;
+        next.valid = !next.error[0];
     }
     portENTER_CRITICAL(&s_lock);
     if (s_status.waiting && s_status.request_id == next.request_id &&

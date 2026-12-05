@@ -74,7 +74,9 @@ static void refresh(lv_timer_t *timer)
     moonraker_state_snapshot(&state);
     if (epoch != s_epoch || owner != moonraker_config_generation() || !s_body) return;
     const char *reason = printer_connection_reason(&state);
-    if (reason[0] || !moonraker_live_websocket_connected()) {
+    bool connected = !reason[0] && moonraker_live_websocket_connected();
+    if (epoch != s_epoch || owner != moonraker_config_generation() || !s_body) return;
+    if (!connected) {
         endstop_status_controller_reset();
         s_next_query = 0;
         if (reason[0]) {
@@ -133,8 +135,15 @@ static void refresh(lv_timer_t *timer)
 
 void ui_endstop_status_show(void)
 {
-    if (s_popup && (s_owner != moonraker_config_generation() || !s_body)) ui_endstop_status_close();
-    if (s_popup) { lv_obj_move_foreground(s_popup); return; }
+    if (s_popup && (s_owner != moonraker_config_generation() || !s_body || !s_close)) ui_endstop_status_close();
+    if (s_popup) {
+        lv_obj_move_foreground(s_popup);
+        if (!s_timer) {
+            s_timer = lv_timer_create(refresh, 250, NULL);
+            refresh(NULL);
+        }
+        return;
+    }
     ++s_epoch;
     s_owner = moonraker_config_generation();
     s_next_query = 0;
@@ -153,7 +162,8 @@ void ui_endstop_status_show(void)
     ui_cal_dialog_caption(list,"Live readings every 2 seconds while idle. Sensorless endstops may only trigger during homing.");
 
     s_close = ui_cal_dialog_action(s_popup, UI_POPUP_ACTION_CLOSE, "Close", close_cb, NULL, NULL);
-    if (s_close) lv_obj_add_event_cb(s_close, close_deleted, LV_EVENT_DELETE, NULL);
+    if (!s_close) { ui_endstop_status_close(); return; }
+    lv_obj_add_event_cb(s_close, close_deleted, LV_EVENT_DELETE, NULL);
     s_timer = lv_timer_create(refresh, 250, NULL);
     refresh(NULL);
 }

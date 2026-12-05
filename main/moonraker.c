@@ -1054,7 +1054,11 @@ moonraker_websocket_message_t moonraker_state_merge_websocket_json(
     } \
 } while (0)
 
-    MERGE_NUMBER("temperature_sensor drybox_center", "temperature", chamber_temp, 1.0);
+    if (moonraker_sensor_temperature_update(
+            cJSON_GetObjectItemCaseSensitive(status, "temperature_sensor drybox_center"),
+            &g_moonraker_state.chamber_temp)) {
+        ++updates;
+    }
     MERGE_NUMBER("sht3x drybox_env", "temperature", air_temp, 1.0);
     MERGE_NUMBER("sht3x drybox_env", "humidity", humidity, 1.0);
     MERGE_NUMBER("heater_generic drybox_heater", "target", heater_target, 1.0);

@@ -91,10 +91,16 @@ esp_err_t esp_netif_get_ip_info(esp_netif_t*n,esp_netif_ip_info_t*i){(void)n;if(
 static uint32_t config_generation=1;
 uint32_t moonraker_config_generation(void){return config_generation;}
 static bool wrong_ssid;
-esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t*i){if(wifi_read_hook&&wifi_read_countdown&&!--wifi_read_countdown){void(*hook)(void)=wifi_read_hook;wifi_read_hook=NULL;hook();}memset(i,0,sizeof(*i));snprintf((char*)i->ssid,sizeof(i->ssid),"%s",wrong_ssid?"Previous network":"Workshop_long_network_name_0");return wifi_ready?ESP_OK:ESP_FAIL;}
+static unsigned association_reads;
+esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t*i){association_reads++;if(wifi_read_hook&&wifi_read_countdown&&!--wifi_read_countdown){void(*hook)(void)=wifi_read_hook;wifi_read_hook=NULL;hook();}memset(i,0,sizeof(*i));snprintf((char*)i->ssid,sizeof(i->ssid),"%s",wrong_ssid?"Previous network":"Workshop_long_network_name_0");return wifi_ready?ESP_OK:ESP_FAIL;}
 static bool scan_fail, scan_count_fail, scan_records_fail, scan_empty, scan_create_fail, scan_finish_immediately;
 static unsigned scan_creations;
-esp_err_t esp_wifi_scan_start(void*p,bool b){(void)p;(void)b;return scan_fail?ESP_FAIL:ESP_OK;}
+static bool scan_owned, scan_busy;
+static unsigned cleared_records;
+bool network_activity_controller_acquire_exclusive(uint32_t ms){assert(ms && !scan_owned);return scan_owned=!scan_busy;}
+void network_activity_controller_release_exclusive(void){assert(scan_owned);scan_owned=false;}
+esp_err_t esp_wifi_clear_ap_list(void){assert(scan_owned);cleared_records++;return ESP_OK;}
+esp_err_t esp_wifi_scan_start(void*p,bool b){assert(scan_owned);(void)p;(void)b;return scan_fail?ESP_FAIL:ESP_OK;}
 esp_err_t esp_wifi_scan_get_ap_num(uint16_t*n){*n=scan_empty?0:8;return scan_count_fail?ESP_FAIL:ESP_OK;}
 esp_err_t esp_wifi_scan_get_ap_records(uint16_t*n,wifi_ap_record_t*a){if(scan_records_fail)return ESP_FAIL;for(unsigned i=0;i<*n;i++){snprintf((char*)a[i].ssid,sizeof(a[i].ssid),"Workshop_long_network_name_%u",i);a[i].rssi=-57-(int)i;}return ESP_OK;}
 void vTaskDelay(unsigned n){(void)n;}
@@ -377,14 +383,14 @@ static void setup_profile_discovery_request_safety(void)
 int main(void){lv_init();lv_display_t*d=lv_display_create(1024,600);static uint8_t buffer[1024*50*2];lv_display_set_color_format(d,LV_COLOR_FORMAT_RGB565);lv_display_set_buffers(d,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(d,flush);
  for(unsigned t=0;t<5;t++)for(unsigned density=0;density<3;density++)for(unsigned large=0;large<2;large++)for(unsigned w=0;w<3;w++){
  width=(unsigned[]){1024,640,480}[w];lv_display_set_resolution(d,width,600);ui_theme_set_active(t);ui_theme_set_density(density);ui_theme_set_accessibility((ui_accessibility_t){.large_text=large});wifi_ready=configured=camera_ready=false;setup_complete=false;completed_steps=0;
- active_slot=0;address_ready=true;ui_setup_wizard_show(connect_wifi);setup_profile_discovery_request_safety();check();assert(contains_text(s_stage,"Choose a network")||width<800);if(width==1024)for(unsigned group=0;group<lv_obj_get_child_count(s_stage);group++)inside(lv_obj_get_child(s_stage,group),s_stage);lv_obj_t*owner=s_center;ui_setup_wizard_show(connect_wifi);assert(owner==s_center);if(density==1&&large)snapshot(t,"welcome");
+ active_slot=0;address_ready=true;unsigned reads=association_reads;ui_setup_wizard_show(connect_wifi);assert(association_reads==reads+1);setup_profile_discovery_request_safety();check();assert(contains_text(s_stage,"Choose a network"));if(width==1024)for(unsigned group=0;group<lv_obj_get_child_count(s_stage);group++)inside(lv_obj_get_child(s_stage,group),s_stage);lv_obj_t*owner=s_center;ui_setup_wizard_show(connect_wifi);assert(owner==s_center);if(density==1&&large)snapshot(t,"welcome");
  for(int i=1;i<SETUP_STEP_COUNT;i++){lv_obj_send_event(s_nav[i],LV_EVENT_CLICKED,NULL);assert(s_setup_step==i);check();for(int nav=0;nav<SETUP_STEP_COUNT;nav++)assert(lv_obj_has_state(s_nav[nav],LV_STATE_CHECKED)==(nav==i));}
  setup_select_wifi_cb(NULL);check();assert(contains_text(s_stage,"No network connected")&&contains_text(s_stage,"Not connected"));
  if(density==1&&large)snapshot(t,"network-disconnected");
  wifi_ready=true;setup_network_refresh_cb(NULL);check();assert(contains_text(s_stage,"Workshop_long_network_name_0")&&contains_text(s_stage,"192.0.68.123"));
  if(density==1&&large)snapshot(t,"network-connected");
- address_ready=false;setup_network_refresh_cb(NULL);assert(contains_text(s_stage,"Waiting for an address"));
- setup_select_complete_cb(NULL);assert(contains_text(s_stage,width>=800?"Waiting for an address":"Needs setup"));
+ address_ready=false;reads=association_reads;setup_network_refresh_cb(NULL);assert(association_reads==reads+1 && !nav_complete(SETUP_STEP_WIFI));assert(contains_text(s_stage,"Waiting for an address") && strstr(lv_label_get_text(s_status),"Waiting for an address"));
+ setup_select_complete_cb(NULL);assert(contains_text(s_stage,"Waiting for an address") && contains_text(s_stage,"Needs setup"));
  setup_select_wifi_cb(NULL);address_ready=true;wifi_ready=false;
  setup_select_printer_cb(NULL);assert(contains_text(s_stage,"Add printer"));
  configured=true;active_slot=2;profile.secure_transport=true;strlcpy(profile.name,"Workshop printer",sizeof(profile.name));strlcpy(profile.api_key,"DO-NOT-DISPLAY-THIS-KEY",sizeof(profile.api_key));
@@ -416,12 +422,16 @@ int main(void){lv_init();lv_display_t*d=lv_display_create(1024,600);static uint8
  scan_fail=true;wifi_scan_open();wifi_scan_open();assert(scan_creations==launches+1);
  wifi_scan_ready(s_poll);assert(s_poll);scan_task(NULL);wifi_scan_ready(s_poll);
  assert(!s_poll&&strstr(lv_label_get_text(s_status),"scan failed"));
+ scan_busy=true;wifi_scan_open();scan_task(NULL);wifi_scan_ready(s_poll);
+ assert(!scan_owned && strstr(lv_label_get_text(s_status),"scan failed"));scan_busy=false;
+ unsigned clears=cleared_records;
  scan_fail=false;scan_count_fail=true;wifi_scan_open();scan_task(NULL);wifi_scan_ready(s_poll);
  assert(!s_poll&&strstr(lv_label_get_text(s_status),"scan failed"));scan_count_fail=false;
  scan_records_fail=true;wifi_scan_open();scan_task(NULL);wifi_scan_ready(s_poll);
  assert(!s_poll&&strstr(lv_label_get_text(s_status),"scan failed"));scan_records_fail=false;
  scan_empty=true;wifi_scan_open();scan_task(NULL);wifi_scan_ready(s_poll);
  assert(!s_poll&&strstr(lv_label_get_text(s_status),"No networks found"));scan_empty=false;
+ assert(cleared_records==clears+3 && !scan_owned);
  scan_create_fail=true;wifi_scan_open();assert(!s_poll&&!async_result_busy(&s_wifi_scan_slot));
  assert(strstr(lv_label_get_text(s_status),"Unable to start"));scan_create_fail=false;
  scan_finish_immediately=true;wifi_scan_open();wifi_scan_ready(s_poll);scan_finish_immediately=false;
@@ -461,12 +471,28 @@ int main(void){lv_init();lv_display_t*d=lv_display_create(1024,600);static uint8
  setup_select_camera_cb(NULL);center_camera_cb(NULL);config_generation++;camera_discovery_poll(NULL);assert(!s_poll&&strstr(lv_label_get_text(s_status),"Printer changed")&&!lv_obj_get_child_count(s_camera_list));center_camera_cb(NULL);camera_discovery_poll(NULL);assert(lv_obj_get_child_count(s_camera_list)==4);
  setup_select_complete_cb(NULL);check();assert(strstr(lv_label_get_text(lv_obj_get_child(s_stage,3)),timezone_config_selected_label()));
  assert(contains_text(s_stage,"Display:")&&contains_text(s_stage,"70%")&&contains_text(s_stage,"Sleep 15 min"));
+ assert(contains_text(s_stage,width<800?"Workshop_long_network_name_0":"Workshop_long_") && contains_text(s_stage,"Workshop printer"));
+ if(width<800) {
+     lv_obj_t *row=lv_obj_get_child(s_stage,0), *value=lv_obj_get_child(row,-1);
+     inside(value,row);
+     assert(lv_obj_get_y(value)>lv_obj_get_y(lv_obj_get_child(row,0)));
+ }
+ address_ready=false;reads=association_reads;unsigned saved=completions;
+ click(s_finish_action);
+ assert(association_reads==reads+1 && completions==saved && !nav_complete(SETUP_STEP_WIFI));
+ assert(contains_text(s_stage,"Waiting for an address") && !contains_text(s_stage,"Workshop_long_network_name_0"));
+ assert(strstr(lv_label_get_text(s_status),"verify the display has an address"));
+ address_ready=true;configured=false;click(s_finish_action);
+ assert(nav_complete(SETUP_STEP_WIFI) && !nav_complete(SETUP_STEP_PRINTER) && completions==saved);
+ assert(contains_text(s_stage,"Add a printer") && !contains_text(s_stage,"Workshop printer"));
+ configured=true;storage_ok=false;click(s_finish_action);storage_ok=true;check();
+ assert(s_center && nav_complete(SETUP_STEP_PRINTER) && contains_text(s_stage,"Workshop printer") && strstr(lv_label_get_text(s_status),"Try again"));
  if(width==1024){for(unsigned row=0;row<3;row++){lv_obj_t *summary=lv_obj_get_child(s_stage,row);for(unsigned cell=0;cell<lv_obj_get_child_count(summary);cell++){lv_obj_t *label=lv_obj_get_child(summary,cell);inside(label,summary);assert(lv_obj_get_height(label)==lv_obj_get_style_text_font(label,0)->line_height);}}assert(contains_text(s_stage,"Workshop_long_")&&contains_text(s_stage,"Workshop printer"));for(unsigned group=0;group<lv_obj_get_child_count(s_stage);group++)inside(lv_obj_get_child(s_stage,group),s_stage);lv_obj_t *display_summary=lv_obj_get_child(s_stage,4);assert(lv_obj_get_height(display_summary)<lv_obj_get_style_text_font(display_summary,0)->line_height*2);}if(density==1&&large)snapshot(t,"review");storage_ok=false;finish_cb(NULL);assert(s_center);storage_ok=true;finish_cb(NULL);assert(!s_center&&!s_setup_content&&!s_status&&!s_poll&&s_complete_popup);lv_obj_update_layout(s_complete_popup);inside(s_complete_popup,lv_screen_active());assert(contains_text(s_complete_popup,"Setup complete")&&contains_text(s_complete_popup,"live connection status"));
  completion_layout_checks();
  lv_obj_t *completion_footer=lv_obj_get_child(s_complete_popup,-1),*done=lv_obj_get_child(completion_footer,0);inside(completion_footer,s_complete_popup);inside(done,completion_footer);inside(lv_obj_get_child(done,0),done);if(density==1&&large)snapshot(t,"completed");unsigned completed_before_done=completions;click(done);assert(!s_complete_popup&&!s_center&&completions==completed_before_done);
  ui_setup_wizard_show(connect_wifi);lv_obj_delete(s_center);assert(!s_center&&!s_setup_content&&!s_status&&!s_keyboard);ui_setup_wizard_show(connect_wifi);later_cb(NULL);assert(!s_center);poll_allocation_checks();safety_checks();
  }
- wifi_ready=configured=true;ui_setup_wizard_show(connect_wifi);wifi_read_hook=reopen_setup;wifi_read_countdown=2;setup_select_complete_cb(NULL);assert(s_center&&s_setup_step==SETUP_STEP_WELCOME&&!s_finish_action&&lv_obj_get_child_count(s_actions)==1);ui_setup_wizard_close();
+ wifi_ready=configured=true;ui_setup_wizard_show(connect_wifi);wifi_read_hook=reopen_setup;wifi_read_countdown=1;setup_select_complete_cb(NULL);assert(s_center&&s_setup_step==SETUP_STEP_WELCOME&&!s_finish_action&&lv_obj_get_child_count(s_actions)==1);ui_setup_wizard_close();
  configured=camera_ready=true;ui_setup_wizard_show(connect_wifi);catalog_read_hook=reopen_setup;setup_select_camera_cb(NULL);assert(s_setup_step==SETUP_STEP_WELCOME&&lv_obj_get_child_count(s_actions)==1);
  setup_select_camera_cb(NULL);center_camera_cb(NULL);discovery_result=true;camera_discovery_poll(NULL);camera_test_ok=false;click(s_camera_rows[1]);assert(!s_poll&&strstr(lv_label_get_text(s_status),"Could not start")&&!lv_obj_has_state(s_camera_scan_action,LV_STATE_DISABLED));camera_test_ok=true;
  unsigned saved_defaults=default_saves,saved_urls=url_saves;click(lv_obj_get_child(s_actions,1));assert(s_setup_step==SETUP_STEP_COMPLETE&&camera_ready&&default_saves==saved_defaults&&url_saves==saved_urls);ui_setup_wizard_close();

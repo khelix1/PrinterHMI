@@ -194,6 +194,7 @@ static void sntp_wait_task(void *arg);
 #include "moonraker_discovery.h"
 #include "moonraker_probe.h"
 #include "wifi_scan_results.h"
+#include "async_result_slot.h"
 #include "wifi_credentials_store.h"
 #include "wifi_station_config.h"
 #include "ui_drybox.h"
@@ -936,9 +937,9 @@ static bool moonraker_get_live_objects(void)
 
     double val = 0.0;
 
-    if (moonraker_http_object_number(status, "temperature_sensor drybox_center", "temperature", 1.0, &val)) {
-        live_chamber_temp = val;
-    }
+    moonraker_sensor_temperature_update(
+        cJSON_GetObjectItemCaseSensitive(status, "temperature_sensor drybox_center"),
+        &live_chamber_temp);
 
     if (moonraker_http_object_number(status, "sht3x drybox_env", "temperature", 1.0, &val)) {
         live_air_temp = val;
@@ -1395,6 +1396,7 @@ void ui_printer_create(void);
 /* BEGIN LEGACY PRINTER PAGE BLOCK */
 void ui_printer_destroy(void);
 static void ui_network_tools_wifi_scan_now(void);
+static void wifi_scan_poll(void);
 static void scan_moonraker_now(void);
 static void moonraker_discovery_selected_bridge(
     const char *host,
@@ -1928,6 +1930,7 @@ static void ui_refresh_timer_cb(lv_timer_t *timer)
     demo_printer_tick();
 #endif
 
+    wifi_scan_poll();
     files_page_controller_process_live_notification();
 
     (void)timer;
@@ -2056,30 +2059,9 @@ static void dashboard_dry_status_event_cb(lv_event_t *e)
 {
     (void)e;
 
-    moonraker_state_t state;
-    moonraker_state_snapshot(&state);
-
-    char body[512];
-    snprintf(body, sizeof(body),
-             "DRYBOX LIVE STATUS\n\n"
-             "Air Temp:    %.1f C\n"
-             "Center Temp: %.1f C\n"
-             "Humidity:    %.1f %%RH\n"
-             "Target Temp: %.1f C\n"
-             "Fan:         %.0f %%\n"
-             "Heater:      %s\n"
-             "Moonraker:   %s\n"
-             "IP:          " IPSTR,
-             state.air_temp,
-             state.chamber_temp,
-             state.humidity,
-             state.heater_target,
-             state.drybox_fan_speed,
-             state.heater_on ? "ON" : "OFF",
-             state.live_data_ok ? "linked" : "not linked",
-             IP2STR(&s_ip));
-
-    ui_dashboard_status_popup_show("DRYBOX LIVE STATUS", body);
+    char tablet_ip[16] = "--";
+    if (s_got_ip) snprintf(tablet_ip, sizeof(tablet_ip), IPSTR, IP2STR(&s_ip));
+    ui_drybox_show_status(tablet_ip);
 }
 
 
@@ -2305,6 +2287,7 @@ static bool connect_selected_wifi(void)
     ESP_LOGI(TAG, "CONNECT_WIFI set_config result=%s", esp_err_to_name(err));
 
     if (err != ESP_OK) {
+        safe_copy(wifi_status, sizeof(wifi_status), "Network: Wi-Fi configuration failed");
         snprintf(
             ui_network_tools_network_scan_status,
             sizeof(ui_network_tools_network_scan_status),
@@ -2333,6 +2316,7 @@ static bool connect_selected_wifi(void)
     ESP_LOGI(TAG, "CONNECT_WIFI connect result=%s", esp_err_to_name(err));
 
     if (err != ESP_OK) {
+        safe_copy(wifi_status, sizeof(wifi_status), "Network: Wi-Fi connection could not start");
         snprintf(ui_network_tools_network_scan_status, sizeof(ui_network_tools_network_scan_status),
                  "Connect failed starting WiFi:\n%s", esp_err_to_name(err));
     }
@@ -2395,24 +2379,98 @@ static void ui_network_tools_show_wifi_password_popup(void)
 
 static void ui_network_tools_wifi_ssid_selected_cb(lv_event_t *e)
 {
+    if (!e || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    lv_obj_t *btn = lv_event_get_target_obj(e);
+    if (btn != lv_event_get_current_target_obj(e)) return;
     const char *ssid = (const char *)lv_event_get_user_data(e);
-    if (!ssid) return;
 
-    lv_obj_t *btn = lv_event_get_target(e);
-
-    ui_network_tools_wifi_select_owned(
+    if (!ui_network_tools_wifi_select_owned(
         btn,
         ssid,
         ui_network_tools_selected_wifi_ssid,
         sizeof(ui_network_tools_selected_wifi_ssid),
         ui_network_tools_network_scan_status,
-        sizeof(ui_network_tools_network_scan_status));
+        sizeof(ui_network_tools_network_scan_status))) return;
 
     ui_network_tools_show_wifi_password_popup();
 }
 
 
 /* BEGIN LEGACY NETWORK BLOCK */
+/* Only the UI consumes the result; the worker never touches LVGL. */
+static struct {
+    wifi_ap_record_t aps[8];
+    uint16_t count, total;
+    char error[96];
+    bool cancelled;
+    async_result_slot_t slot;
+} s_wifi_scan;
+
+static void wifi_scan_read_records(void)
+{
+    wifi_scan_config_t config = {0};
+    esp_err_t err = esp_wifi_scan_start(&config, true);
+    if (err != ESP_OK) {
+        snprintf(s_wifi_scan.error, sizeof(s_wifi_scan.error), "SCAN FAILED: %s", esp_err_to_name(err));
+        return;
+    }
+
+    err = esp_wifi_scan_get_ap_num(&s_wifi_scan.total);
+    if (err != ESP_OK) {
+        snprintf(s_wifi_scan.error, sizeof(s_wifi_scan.error), "COUNT FAILED: %s", esp_err_to_name(err));
+    } else if (s_wifi_scan.total) {
+        size_t capacity = sizeof(s_wifi_scan.aps) / sizeof(s_wifi_scan.aps[0]);
+        s_wifi_scan.count = s_wifi_scan.total < capacity ? s_wifi_scan.total : capacity;
+        err = esp_wifi_scan_get_ap_records(&s_wifi_scan.count, s_wifi_scan.aps);
+        if (err == ESP_OK) return;
+        snprintf(s_wifi_scan.error, sizeof(s_wifi_scan.error), "RESULT FAILED: %s", esp_err_to_name(err));
+    }
+    esp_wifi_clear_ap_list();
+}
+
+static void wifi_scan_worker(void *unused)
+{
+    (void)unused;
+    for (unsigned elapsed = 0; ; elapsed += 50) {
+        if (__atomic_load_n(&s_wifi_scan.cancelled, __ATOMIC_ACQUIRE)) break;
+        if (network_activity_controller_exclusive_ready()) {
+            wifi_scan_read_records();
+            break;
+        }
+        if (elapsed >= 20000) {
+            safe_copy(s_wifi_scan.error, sizeof(s_wifi_scan.error), "SCAN WAIT TIMEOUT");
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    network_activity_controller_release_exclusive();
+    async_result_publish(&s_wifi_scan.slot);
+    vTaskDelete(NULL);
+}
+
+static void wifi_scan_poll(void)
+{
+    if (!async_result_take(&s_wifi_scan.slot)) return;
+    if (!__atomic_load_n(&s_wifi_scan.cancelled, __ATOMIC_ACQUIRE)) {
+        if (s_wifi_scan.error[0]) {
+            safe_copy(ui_network_tools_network_scan_status, sizeof(ui_network_tools_network_scan_status), s_wifi_scan.error);
+            ui_network_set_scan_status(ui_network_tools_network_scan_status);
+        } else {
+            wifi_scan_format_page_status(ui_network_tools_network_scan_status,
+                sizeof(ui_network_tools_network_scan_status), s_wifi_scan.count, s_wifi_scan.total);
+            ui_network_render_scan_results(s_wifi_scan.count ? s_wifi_scan.aps : NULL,
+                s_wifi_scan.count, s_wifi_scan.total, ui_network_tools_wifi_ssid_selected_cb);
+        }
+    }
+    async_result_release(&s_wifi_scan.slot);
+}
+
+static void wifi_scan_leave_page(void)
+{
+    __atomic_store_n(&s_wifi_scan.cancelled, true, __ATOMIC_RELEASE);
+    safe_copy(ui_network_tools_network_scan_status, sizeof(ui_network_tools_network_scan_status), "Ready to scan");
+}
+
 static void ui_network_tools_wifi_scan_now(void)
 {
 #ifdef PRINTERHMI_DEMO_RUNTIME
@@ -2424,126 +2482,33 @@ static void ui_network_tools_wifi_scan_now(void)
         return;
     }
 #endif
-    if (!network_activity_controller_request_exclusive()) {
-        safe_copy(
-            ui_network_tools_network_scan_status,
-            sizeof(ui_network_tools_network_scan_status),
-            "NETWORK BUSY - TRY AGAIN");
-        ui_network_set_scan_status(
-            ui_network_tools_network_scan_status);
-        return;
-    }
-
-    safe_copy(
-        ui_network_tools_network_scan_status,
-        sizeof(ui_network_tools_network_scan_status),
-        "SCANNING...");
-
-    ui_network_begin_scan(ui_network_tools_network_scan_status);
-
-    /* Draw the state while the runtime retires WebSocket/background HTTP. */
-    lv_refr_now(NULL);
-
-    int elapsed_ms = 0;
-    for (; elapsed_ms < 20000; elapsed_ms += 50) {
-        if (network_activity_controller_exclusive_ready()) {
-            break;
+    wifi_scan_poll();
+    if (!async_result_start(&s_wifi_scan.slot)) {
+        if (__atomic_load_n(&s_wifi_scan.cancelled, __ATOMIC_ACQUIRE)) {
+            ui_network_set_scan_status("Previous scan finishing. Try again.");
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
-    }
-
-    if (!network_activity_controller_exclusive_ready()) {
-        safe_copy(
-            ui_network_tools_network_scan_status,
-            sizeof(ui_network_tools_network_scan_status),
-            "SCAN WAIT TIMEOUT");
-        ui_network_set_scan_status(
-            ui_network_tools_network_scan_status);
-        network_activity_controller_release_exclusive();
         return;
     }
-
-
-    wifi_scan_config_t scan_config = {0};
-
-    esp_err_t err =
-        esp_wifi_scan_start(
-            &scan_config,
-            true);
-
-    if (err != ESP_OK) {
-        snprintf(
-            ui_network_tools_network_scan_status,
-            sizeof(ui_network_tools_network_scan_status),
-            "SCAN FAILED: %s",
-            esp_err_to_name(err));
-
-        ui_network_set_scan_status(
-            ui_network_tools_network_scan_status);
-
-        goto scan_finished;
+    if (!network_activity_controller_request_exclusive()) {
+        async_result_release(&s_wifi_scan.slot);
+        safe_copy(ui_network_tools_network_scan_status, sizeof(ui_network_tools_network_scan_status),
+                  "NETWORK BUSY - TRY AGAIN");
+        ui_network_set_scan_status(ui_network_tools_network_scan_status);
+        return;
     }
-
-    uint16_t ap_count = 0;
-
-    err = esp_wifi_scan_get_ap_num(&ap_count);
-
-    if (err != ESP_OK) {
-        snprintf(
-            ui_network_tools_network_scan_status,
-            sizeof(ui_network_tools_network_scan_status),
-            "COUNT FAILED: %s",
-            esp_err_to_name(err));
-
-        ui_network_set_scan_status(
-            ui_network_tools_network_scan_status);
-
-        goto scan_finished;
+    s_wifi_scan.count = s_wifi_scan.total = 0;
+    s_wifi_scan.error[0] = 0;
+    __atomic_store_n(&s_wifi_scan.cancelled, false, __ATOMIC_RELAXED);
+    if (xTaskCreate(wifi_scan_worker, "wifi_scan", 4096, NULL, 5, NULL) != pdPASS) {
+        network_activity_controller_release_exclusive();
+        async_result_release(&s_wifi_scan.slot);
+        safe_copy(ui_network_tools_network_scan_status, sizeof(ui_network_tools_network_scan_status),
+                  "Could not start scan. Try again.");
+        ui_network_set_scan_status(ui_network_tools_network_scan_status);
+        return;
     }
-
-    if (ap_count == 0) {
-        wifi_scan_format_page_status(ui_network_tools_network_scan_status,
-            sizeof(ui_network_tools_network_scan_status), 0, 0);
-        ui_network_render_scan_results(NULL, 0, 0, ui_network_tools_wifi_ssid_selected_cb);
-        goto scan_finished;
-    }
-
-    wifi_ap_record_t aps[8];
-
-    uint16_t visible_count = ap_count;
-
-    if (visible_count > 8) {
-        visible_count = 8;
-    }
-
-    err =
-        esp_wifi_scan_get_ap_records(
-            &visible_count,
-            aps);
-
-    if (err != ESP_OK) {
-        snprintf(
-            ui_network_tools_network_scan_status,
-            sizeof(ui_network_tools_network_scan_status),
-            "RESULT FAILED: %s",
-            esp_err_to_name(err));
-
-        ui_network_set_scan_status(
-            ui_network_tools_network_scan_status);
-
-        goto scan_finished;
-    }
-
-    wifi_scan_format_page_status(ui_network_tools_network_scan_status,
-        sizeof(ui_network_tools_network_scan_status), visible_count, ap_count);
-    ui_network_render_scan_results(
-        aps,
-        visible_count,
-        (unsigned)ap_count,
-        ui_network_tools_wifi_ssid_selected_cb);
-
-scan_finished:
-    network_activity_controller_release_exclusive();
+    safe_copy(ui_network_tools_network_scan_status, sizeof(ui_network_tools_network_scan_status), "SCANNING...");
+    ui_network_begin_scan(ui_network_tools_network_scan_status);
 }
 
 
@@ -2601,6 +2566,7 @@ static void test_moonraker_now(void)
 
 void ui_network_destroy(void)
 {
+    wifi_scan_leave_page();
     ui_printer_profiles_close_all();
     ui_network_tools_wifi_popup_destroy_all();
 
@@ -3622,9 +3588,10 @@ static void hmi_runtime_task(void *arg)
             if (!ota_network_quiet) {
                 ESP_LOGI(TAG, "NETWORK_EXCLUSIVE_QUIESCE begin");
                 moonraker_live_websocket_stop();
-                network_activity_controller_set_persistent_quiet(true);
                 ota_network_quiet = true;
             }
+            /* A second exclusive owner can arrive between runtime ticks. */
+            network_activity_controller_set_persistent_quiet(true);
         } else {
             if (ota_network_quiet) {
                 ESP_LOGI(TAG, "NETWORK_EXCLUSIVE_QUIESCE end");

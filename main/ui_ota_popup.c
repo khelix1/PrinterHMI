@@ -74,6 +74,7 @@ void ui_ota_popup_resume_camera(void)
 
 static lv_obj_t *s_ota_url_ta = NULL;
 static lv_obj_t *s_ota_kb = NULL;
+static size_t s_url_byte_limit;
 static ui_ota_start_cb_t s_start_cb = NULL;
 static ui_ota_remote_cb_t s_remote_cb = NULL;
 static bool s_remote_pending, s_editor_transitioning;
@@ -171,7 +172,7 @@ void ui_ota_progress_show(ui_ota_cancel_cb_t cancel_cb)
     s_progress_pct_label=ui_ota_text(body,"0%",UI_FONT_TITLE,UI_ACCENT_BRIGHT);
     s_progress_bar=lv_bar_create(body);lv_obj_set_size(s_progress_bar,LV_PCT(100),32);
     lv_bar_set_range(s_progress_bar,0,10000);s_progress_bar_target=0;
-    s_progress_bytes_label=ui_ota_text(body,"0.00 MB",UI_FONT_BODY,UI_TEXT_DIM);
+    s_progress_bytes_label=ui_ota_text(body,"0.00 MiB",UI_FONT_BODY,UI_TEXT_DIM);
     ui_ota_text(body,"Keep the controller powered during installation. The controller restarts after a successful update.",UI_FONT_CAPTION,UI_TEXT_DIM);
     s_progress_transfer_label=ui_ota_text(body,"Average: -- | Elapsed: 0 s",UI_FONT_CAPTION,UI_TEXT_DIM);
     s_progress_cancel_btn=ui_ota_action(s_progress_popup,UI_POPUP_ACTION_CANCEL,"Cancel",progress_cancel_cb,NULL);
@@ -205,7 +206,12 @@ void ui_ota_progress_pump(const char *status_text,
         else lv_obj_add_state(s_progress_cancel_btn,LV_STATE_DISABLED);
     }
 
-    if (percent < 0) percent = 0;
+    bool size_unknown = percent < 0;
+    if (s_progress_bar) {
+        if (size_unknown) lv_obj_add_flag(s_progress_bar, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(s_progress_bar, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (size_unknown) percent = 0;
     if (percent > 100) percent = 100;
 
     if(s_progress_label)ui_value_set_text(s_progress_label,status_text && status_text[0] ? status_text : "Checking server...");
@@ -221,7 +227,8 @@ void ui_ota_progress_pump(const char *status_text,
 
     if (s_progress_pct_label) {
         char pct[16];
-        snprintf(pct, sizeof(pct), "%d%%", percent);
+        if (size_unknown) snprintf(pct, sizeof(pct), "Size unknown");
+        else snprintf(pct, sizeof(pct), "%d%%", percent);
         ui_value_set_text(s_progress_pct_label, pct);
     }
 
@@ -230,12 +237,12 @@ void ui_ota_progress_pump(const char *status_text,
 
         if (content_length > 0) {
             snprintf(mbuf, sizeof(mbuf),
-                     "%.2f MB / %.2f MB",
+                     "%.2f MiB / %.2f MiB",
                      bytes_read / 1048576.0,
                      content_length / 1048576.0);
         } else {
             snprintf(mbuf, sizeof(mbuf),
-                     "%.2f MB",
+                     "%.2f MiB",
                      bytes_read / 1048576.0);
         }
 
@@ -323,14 +330,17 @@ static void deferred_start_cb(void *user_data)
 static void start_cb(lv_event_t *e)
 {
     (void)e;
-    if (ota_manager_is_running() || s_remote_pending || s_deferred_start_popup || !s_ota_popup || !s_start_cb || !s_ota_url_ta) return;
-    if(s_ota_url_ta && !lv_textarea_get_text(s_ota_url_ta)[0]) {
-        lv_textarea_set_placeholder_text(s_ota_url_ta,"Firmware URL required.");
-        lv_obj_set_style_border_color(s_ota_url_ta,UI_DANGER_BRIGHT,0);
+    if (ota_manager_is_running() || s_remote_pending || s_deferred_start_popup ||
+        !s_ota_popup || !s_start_cb || !s_ota_url_ta || !s_ota_kb) return;
+
+    const char *url = lv_textarea_get_text(s_ota_url_ta);
+    size_t length = strlen(url);
+    if (!length) {
+        ui_popup_feedback(ui_ota_body(s_ota_popup), UI_STATUS_DANGER,
+                          "Firmware URL required", "Enter a URL to start the update.");
         return;
     }
-
-    if (strlen(lv_textarea_get_text(s_ota_url_ta)) >= sizeof(s_deferred_start_url)) {
+    if (length > s_url_byte_limit) {
         ui_popup_feedback(ui_ota_body(s_ota_popup), UI_STATUS_DANGER,
                           "Firmware URL is too long", "Shorten the URL and try again.");
         return;
@@ -346,18 +356,8 @@ static void start_cb(lv_event_t *e)
      * Preserve everything needed by the deferred callback before releasing
      * popup ownership.
      */
-    s_deferred_start_url[0] = '\0';
+    memcpy(s_deferred_start_url, url, length + 1);
     s_deferred_start_cb = s_start_cb;
-
-    if (s_ota_url_ta) {
-        const char *txt = lv_textarea_get_text(s_ota_url_ta);
-        if (txt) {
-            snprintf(s_deferred_start_url,
-                     sizeof(s_deferred_start_url),
-                     "%s",
-                     txt);
-        }
-    }
 
     /*
      * Transfer popup ownership to the deferred transition. The editor is
@@ -372,19 +372,12 @@ static void start_cb(lv_event_t *e)
     s_start_cb = NULL;
     s_remote_cb = NULL;
 
-    if (s_deferred_start_cb && s_deferred_start_url[0]) {
-        /* Already queued before ownership transfer. */
-    } else {
-        lv_obj_t *popup = s_deferred_start_popup;
+}
 
-        s_deferred_start_popup = NULL;
-        s_deferred_start_cb = NULL;
-        s_deferred_start_url[0] = '\0';
-
-        if (popup) {
-            lv_obj_delete_async(popup);
-        }
-    }
+static void url_edited(lv_event_t *event)
+{
+    if (s_ota_popup && lv_event_get_target_obj(event) == s_ota_url_ta)
+        ui_popup_clear_feedback(ui_ota_body(s_ota_popup));
 }
 
 static void remote_transition(void *data)
@@ -450,17 +443,29 @@ void ui_ota_popup_show(const char *current_url,const char *firmware_info,size_t 
     ota_quiesce_camera();
     lv_obj_t *body=ui_ota_body(s_ota_popup);
     ui_ota_text(body,firmware_info ? firmware_info : "",UI_FONT_CAPTION,UI_TEXT_DIM);
+    s_url_byte_limit = sizeof(s_deferred_start_url) - 1;
+    if (max_url_len && max_url_len < s_url_byte_limit) s_url_byte_limit = max_url_len;
     s_ota_url_ta=ui_popup_add_textarea(body,LV_PCT(100),56,LV_ALIGN_TOP_LEFT,0,0,true,false,
-        max_url_len,"https://server/firmware.bin",current_url ? current_url : "",NULL);
-    ui_apply_custom_label_style(s_ota_url_ta,UI_FONT_BODY,UI_TEXT);
-    lv_obj_set_height(s_ota_url_ta,56);
-    s_ota_kb=ui_popup_add_keyboard(body,s_ota_url_ta,LV_PCT(100),224,LV_ALIGN_TOP_LEFT,0,0,LV_KEYBOARD_MODE_TEXT_LOWER);
-    lv_obj_set_style_min_height(s_ota_kb,180,0);
+        s_url_byte_limit,"https://server/firmware.bin",current_url ? current_url : "",NULL);
     ui_ota_action(s_ota_popup,UI_POPUP_ACTION_CANCEL,"Cancel",close_cb,NULL);
-    ui_ota_action(s_ota_popup,UI_POPUP_ACTION_SECONDARY,"Releases",remote_cb,NULL);
+    if (remote_cb_fn)
+        ui_ota_action(s_ota_popup,UI_POPUP_ACTION_SECONDARY,"Releases",remote_cb,NULL);
+    if (s_ota_url_ta)
+        s_ota_kb = ui_popup_add_keyboard(body,s_ota_url_ta,LV_PCT(100),224,
+                                         LV_ALIGN_TOP_LEFT,0,0,LV_KEYBOARD_MODE_TEXT_LOWER);
+    if (!s_ota_kb) {
+        if (s_ota_url_ta) lv_obj_delete(s_ota_url_ta);
+        s_ota_url_ta = NULL;
+        ui_popup_feedback(body, UI_STATUS_WARNING, "URL editor unavailable",
+                          "Cancel and reopen the URL editor to retry.");
+        ui_ota_finish(s_ota_popup);
+        return;
+    }
+    ui_apply_custom_label_style(s_ota_url_ta,UI_FONT_BODY,UI_TEXT);
     ui_ota_action(s_ota_popup,UI_POPUP_ACTION_CONFIRM,"Start update",start_cb,NULL);
     lv_obj_add_event_cb(s_ota_url_ta,editor_field_deleted,LV_EVENT_DELETE,NULL);
     lv_obj_add_event_cb(s_ota_kb,editor_field_deleted,LV_EVENT_DELETE,NULL);
+    lv_obj_add_event_cb(s_ota_url_ta,url_edited,LV_EVENT_VALUE_CHANGED,NULL);
     ui_popup_keyboard_actions(s_ota_kb,start_cb,close_cb);
     ui_popup_pin_keyboard(s_ota_popup,s_ota_kb);
     ui_ota_finish(s_ota_popup);

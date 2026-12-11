@@ -3,7 +3,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include "custom_theme.h"
+#include "ui_popup.h"
+static bool reject_keyboard;
+static lv_obj_t *test_keyboard(lv_obj_t *parent,lv_obj_t *input,int32_t width,int32_t height,
+                               lv_align_t align,int32_t x,int32_t y,lv_keyboard_mode_t mode)
+{
+ return reject_keyboard ? NULL : ui_popup_add_keyboard(parent,input,width,height,align,x,y,mode);
+}
+#define ui_popup_add_keyboard test_keyboard
 #include "ui_printer_popups.c"
+#undef ui_popup_add_keyboard
 #include "keyboard_layout_checks.h"
 bool custom_theme_color_override(uint32_t a,uint32_t b,uint32_t c,uint32_t *d){(void)a;(void)b;(void)c;(void)d;return false;}
 bool custom_theme_metric_override(int32_t a,int32_t b,int32_t c,int32_t *d){(void)a;(void)b;(void)c;(void)d;return false;}
@@ -34,6 +43,52 @@ static void layout(void){lv_obj_update_layout(s_control_popup);lv_obj_t *footer=
 }
 static void open_custom(void){lv_obj_t *cards=lv_obj_get_child(body(),0);click(lv_obj_get_child(cards,1));assert(s_custom_temp_popup);lv_obj_update_layout(s_custom_temp_popup);lv_obj_t *footer=lv_obj_get_child(s_custom_temp_popup,-1);inside(footer,s_custom_temp_popup);for(uint32_t i=0;i<lv_obj_get_child_count(footer);i++)inside(lv_obj_get_child(footer,i),footer);assert(lv_obj_get_width(s_custom_temp_textarea)>200);keyboard_layout_check(s_custom_temp_popup,lv_obj_get_child(s_custom_temp_popup,2),s_custom_temp_textarea);}
 static void delete_control(void){lv_obj_delete(s_control_popup);}
+static const char *card_reading(unsigned index)
+{
+ lv_obj_t *cards=lv_obj_get_child(body(),0);
+ return lv_label_get_text(lv_obj_get_child(lv_obj_get_child(cards,index),1));
+}
+
+static void check_control_readings(void)
+{
+ unsigned before=sends;
+ const double invalid[]={-1,100.1,NAN,INFINITY};
+ for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i){
+  ui_printer_popups_show_part_fan(send,invalid[i]);
+  assert(!strcmp(card_reading(0),"-- %"));
+  for(unsigned j=0;j<5;++j)assert(!lv_obj_has_state(lv_obj_get_child(presets(),j),LV_STATE_CHECKED));
+ }
+ ui_printer_popups_show_part_fan(send,0);
+ assert(!strcmp(card_reading(0),"0 %") && lv_obj_has_state(lv_obj_get_child(presets(),0),LV_STATE_CHECKED));
+ linked=false;ui_printer_popups_show_bed(send,60,60);
+ assert(!strcmp(card_reading(0),"-- C") && !strcmp(card_reading(1),"-- C"));
+ open_custom();assert(!lv_textarea_get_text(s_custom_temp_textarea)[0]);linked=true;
+ ui_printer_popups_show_nozzle(send,INFINITY,320);
+ assert(!strcmp(card_reading(0),"-- C") && !strcmp(card_reading(1),"320 C"));
+ open_custom();assert(!lv_textarea_get_text(s_custom_temp_textarea)[0]);
+ set_custom_temp_cb(NULL);assert(sends==before && s_custom_temp_popup);
+ ui_printer_popups_show_nozzle(send,-5,300);open_custom();
+ assert(!strcmp(card_reading(0),"-5 C") && !strcmp(lv_textarea_get_text(s_custom_temp_textarea),"300"));
+ lv_obj_delete(s_control_popup);
+}
+static void check_keyboard_retry(void)
+{
+ unsigned before=sends;
+ ui_printer_popups_show_bed(send,59,60);
+ lv_obj_t *target=lv_obj_get_child(lv_obj_get_child(body(),0),1);
+ reject_keyboard=true;click(target);reject_keyboard=false;
+ assert(s_custom_temp_popup && !s_custom_temp_textarea);
+ assert(strstr(lv_label_get_text(s_custom_temp_status),"Keyboard unavailable"));
+ lv_obj_t *footer=lv_obj_get_child(s_custom_temp_popup,-1);
+ assert(lv_obj_get_child_count(footer)==1);
+ set_custom_temp_cb(NULL);
+ click(lv_obj_get_child(footer,0));
+ assert(sends==before && !s_custom_temp_popup && s_control_popup);
+ open_custom();assert(!strcmp(lv_textarea_get_text(s_custom_temp_textarea),"60"));
+ lv_textarea_set_text(s_custom_temp_textarea,"65");
+ click(lv_obj_get_child(lv_obj_get_child(s_custom_temp_popup,-1),1));
+ assert(sends==before+1 && !strcmp(sent,"M140 S65") && !s_control_popup);
+}
 static void delete_editor(void){lv_obj_delete(s_custom_temp_popup);}
 static void delete_status(void){lv_obj_delete(s_custom_temp_status);}
 static void change_printer(void){generation++;}
@@ -85,6 +140,8 @@ int main(void){lv_init();lv_display_t *d=lv_display_create(1024,600);static uint
   ui_printer_popups_show_part_fan(send,50);layout();click(lv_obj_get_child(presets(),3));assert(!s_control_popup&&!strcmp(sent,"M106 S191"));
   ui_printer_popups_show_nozzle(send,-200,-1);layout();open_custom();lv_obj_t *footer=lv_obj_get_child(s_custom_temp_popup,-1);click(lv_obj_get_child(footer,0));assert(!s_custom_temp_popup&&s_control_popup);click(lv_obj_get_child(lv_obj_get_child(s_control_popup,-1),0));assert(!s_control_popup);
  }
+ check_control_readings();
+ check_keyboard_retry();
  // Dynamic hotend prefixes still address the selected heater, not M104's default.
  lv_display_set_resolution(d,1024,600);viewport_width=1024;s_send_gcode_cb=send;const char *cmds[]={"SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=215","SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=0"};const char *labels[]={"215 C","OFF"};double values[]={215,0};show_control_popup("T1 TEMPERATURE",210,215,"C",true,cmds,labels,values,2,"CUSTOM T1 TEMP","SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=",300);layout();open_custom();lv_textarea_set_text(s_custom_temp_textarea,"230");lv_obj_t *keyboard=lv_obj_get_child(s_custom_temp_popup,2);lv_obj_send_event(keyboard,LV_EVENT_READY,NULL);assert(!strcmp(sent,"SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=230")&&!s_control_popup&&!s_custom_temp_popup);
  ui_printer_popups_set_control_sender(checked_send);ui_printer_popups_show_bed(send,60,60);open_custom();

@@ -80,7 +80,27 @@ int main(void){
  macro_controller_update_from_objects(NULL);assert(!macro_controller_contains("CLEAN"));
  objects=cJSON_Parse("[\"gcode_macro OTHER\",\"gcode_macro CLEAN\"]");assert(objects);
  macro_controller_update_from_objects(objects);cJSON_Delete(objects);assert(macro_controller_contains("CLEAN")&&macro_controller_contains("OTHER"));
+ cJSON *config=cJSON_CreateObject();
+ cJSON *definition=cJSON_AddObjectToObject(config,"gcode_macro clean");
+ cJSON_AddStringToObject(definition,"gcode",
+  "params.items() params.keys () params.get(dynamic) params.values() "
+  "params [ 'PREFIX' ~ suffix ] params.get('BASE' ~ suffix, 0) "
+  "params . get ( 'tool' , 0 ) params [ 'BED' ] params . speed params.TOOL");
+ macro_controller_update_parameters(config);cJSON_Delete(config);
+ macro_parameter_catalog_t fields;
+ assert(macro_controller_parameters("CLEAN",&fields) && fields.count==3 && !fields.truncated);
+ assert(!strcmp(fields.names[0],"TOOL") && !strcmp(fields.names[1],"BED") && !strcmp(fields.names[2],"SPEED"));
  s_store->status.generation=UINT32_MAX;macro_controller_update_parameters(NULL);macro_controller_status(&status);assert(status.generation==1);
+ objects=cJSON_CreateArray();
+ for (unsigned i=0;i<MACRO_CONTROLLER_MAX_MACROS;i++) {
+  char entry[48];snprintf(entry,sizeof(entry),"gcode_macro OTHER_%u",i);
+  cJSON_AddItemToArray(objects,cJSON_CreateString(entry));
+ }
+ cJSON_AddItemToArray(objects,cJSON_CreateString("gcode_macro DRY_STOP"));
+ cJSON_AddItemToArray(objects,cJSON_CreateString("gcode_macro DRY_PLA_EXTRA"));
+ macro_controller_update_from_objects(objects);cJSON_Delete(objects);macro_controller_status(&status);
+ assert(status.truncated && status.drybox_command_mask==(1U<<DRYBOX_STOP_COMMAND));
+ macro_controller_update_from_objects(NULL);macro_controller_status(&status);assert(!status.drybox_command_mask);
  free(s_store);s_store=NULL;
  puts("PASS: macro favorites blob validation, load/save retry, RAM rollback, capacity/no-op cases, overlong catalog omission and nonzero generation wrap");
 }

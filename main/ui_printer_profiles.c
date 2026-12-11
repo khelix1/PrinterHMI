@@ -974,7 +974,6 @@ static void editor_keyboard_value_changed(lv_event_t *event)
 {
     if (!event || s_profile_dispatching || s_profile_discovery_dispatching ||
         !s_editor_keyboard_popup || !s_editor_keyboard_value || !s_editor_keyboard_target ||
-        s_editor_keyboard_target != s_editor_port ||
         lv_event_get_code(event) != LV_EVENT_VALUE_CHANGED ||
         lv_event_get_target_obj(event) != s_editor_keyboard_value ||
         lv_event_get_current_target_obj(event) != s_editor_keyboard_value) return;
@@ -985,10 +984,21 @@ static void editor_keyboard_popup_done_cb(lv_event_t *event)
 {
     if(!profiles_action_current(event,s_editor_key_done,true) || !s_editor_keyboard_popup ||
         !s_editor_keyboard_target || !s_editor_keyboard_value)return;
+    const char *draft = lv_textarea_get_text(s_editor_keyboard_value);
+    /* LVGL limits characters; the corresponding saved field limits UTF-8 bytes. */
+    unsigned limit = lv_textarea_get_max_length(s_editor_keyboard_target);
+    if (strlen(draft) > limit) {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "Use at most %u bytes. Input has been kept.", limit);
+        ui_popup_feedback(ui_form_body(s_editor_keyboard_popup), UI_STATUS_WARNING,
+            "Value too long", detail);
+        ui_popup_focus_input(s_editor_keyboard_value);
+        return;
+    }
     if(s_editor_keyboard_target==s_editor_port && s_editor_keyboard_value) {
-        const char *value=lv_textarea_get_text(s_editor_keyboard_value);char *end=NULL;
-        long port=strtol(value?value:"",&end,10);
-        if(!value||!value[0]||!end||*end||port<1||port>65535) {
+        char *end=NULL;
+        long port=strtol(draft,&end,10);
+        if(!draft[0]||!end||*end||port<1||port>65535) {
             ui_popup_feedback(lv_obj_get_child(s_editor_keyboard_popup,1),UI_STATUS_WARNING,
                 "Invalid port","Enter a port from 1 to 65535. Input has been kept.");
             ui_popup_focus_input(s_editor_keyboard_value);return;
@@ -997,7 +1007,7 @@ static void editor_keyboard_popup_done_cb(lv_event_t *event)
     uint32_t epoch=s_profile_epoch;
     lv_obj_t *popup=s_editor_keyboard_popup;
     char value[MOONRAKER_CONFIG_CAMERA_URL_LENGTH];
-    strlcpy(value,lv_textarea_get_text(s_editor_keyboard_value),sizeof(value));
+    strlcpy(value,draft,sizeof(value));
     lv_textarea_set_text(s_editor_keyboard_target,value);
     profiles_clear_secret(value,sizeof(value));
     if(epoch!=s_profile_epoch || popup!=s_editor_keyboard_popup)return;
@@ -1056,6 +1066,15 @@ static void editor_field_focused_cb(lv_event_t *event)
     s_editor_keyboard = ui_popup_add_keyboard(body, s_editor_keyboard_value,
         1, 1, LV_ALIGN_TOP_LEFT, 0, 0,
         field == s_editor_port ? LV_KEYBOARD_MODE_NUMBER : LV_KEYBOARD_MODE_TEXT_LOWER);
+    if (!s_editor_keyboard) {
+        lv_obj_add_state(s_editor_keyboard_value, LV_STATE_DISABLED);
+        ui_popup_feedback(body, UI_STATUS_WARNING, "Keyboard unavailable",
+            "Cancel and tap the field again. Its value has not changed.");
+        lv_obj_t *footer = profiles_footer(s_editor_keyboard_popup);
+        s_key_cancel_action = profiles_action(footer, UI_POPUP_ACTION_CANCEL, "Cancel",
+                                              editor_keyboard_cancel_cb);
+        return;
+    }
     profiles_watch(s_editor_keyboard);
     lv_obj_set_size(s_editor_keyboard, LV_PCT(100), 0);
     lv_obj_set_flex_grow(s_editor_keyboard, 1);

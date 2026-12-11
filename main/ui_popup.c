@@ -372,6 +372,7 @@ lv_obj_t *ui_popup_add_textarea(lv_obj_t *popup,
     if (!popup) return NULL;
 
     lv_obj_t *textarea = lv_textarea_create(popup);
+    if (!textarea) return NULL;
     lv_obj_set_size(textarea, width, height);
     lv_obj_align(textarea,
                  align,
@@ -791,6 +792,7 @@ lv_obj_t *ui_popup_feedback(lv_obj_t *body, ui_status_kind_t kind,
     char message[512];
     lv_snprintf(message, sizeof(message), "%s%s%s", title ? title : "",
                 detail && detail[0] ? "\n" : "", detail ? detail : "");
+    lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
     bool changed = ui_value_set_text(label, message);
     ui_value_set_color(label, ui_status_color(kind), 0);
     if (changed) lv_obj_scroll_to_view(label, LV_ANIM_OFF);
@@ -802,6 +804,7 @@ void ui_popup_clear_feedback(lv_obj_t *body)
     for (uint32_t i = 0; i < lv_obj_get_child_count(body); ++i) {
         lv_obj_t *child = lv_obj_get_child(body, i);
         if (lv_obj_get_user_data(child) == &s_feedback_tag) {
+            lv_obj_add_flag(child, LV_OBJ_FLAG_HIDDEN);
             ui_value_set_text(child, "");
             return;
         }

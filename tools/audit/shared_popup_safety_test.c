@@ -82,10 +82,18 @@ static void feedback_checks(void)
  unsigned before=lv_obj_get_child_count(body);ui_popup_clear_feedback(body);assert(lv_obj_get_child_count(body)==before);
  lv_obj_t *feedback=ui_popup_feedback(body,UI_STATUS_WARNING,"Invalid value","Retain the draft");
  assert(strstr(lv_label_get_text(feedback),"Invalid value"));before=lv_obj_get_child_count(body);
+ lv_obj_t *following=ui_form_text(body,"Following row",UI_FONT_BODY,UI_TEXT);
+ lv_obj_update_layout(body);
+ int32_t expanded_y=lv_obj_get_y(following);
+ before=lv_obj_get_child_count(body);
  ui_popup_clear_feedback(body);ui_popup_clear_feedback(body);
+ lv_obj_update_layout(body);
+ assert(lv_obj_has_flag(feedback,LV_OBJ_FLAG_HIDDEN));
+ assert(lv_obj_get_y(following)==lv_obj_get_y(ordinary)+lv_obj_get_height(ordinary)+lv_obj_get_style_pad_row(body,0));
+ assert(lv_obj_get_y(following)<expanded_y);
  assert(!lv_label_get_text(feedback)[0]&&lv_obj_get_child_count(body)==before&&!strcmp(lv_label_get_text(ordinary),"Keep ordinary guidance"));
  assert(ui_popup_feedback(body,UI_STATUS_DANGER,"Try again","Retry remains available")==feedback);
- assert(strstr(lv_label_get_text(feedback),"Try again"));
+ assert(strstr(lv_label_get_text(feedback),"Try again") && !lv_obj_has_flag(feedback,LV_OBJ_FLAG_HIDDEN));
  lv_obj_delete(feedback);ui_popup_clear_feedback(body);assert(!strcmp(lv_label_get_text(ordinary),"Keep ordinary guidance"));
  lv_obj_delete(popup);ui_popup_clear_feedback(NULL);
 }

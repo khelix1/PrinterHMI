@@ -28,6 +28,11 @@ static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*p){(void)a;(void)p;lv
 #include "macro_parameter_utils.h"
 #include "ui_drybox_page.c"
 #include "ui_drybox.c"
+static unsigned commands;
+void macro_controller_status(macro_controller_status_t *out)
+{
+ *out=(macro_controller_status_t){.drybox_command_mask=commands};
+}
 void ui_shell_raise_topbar(void){}
 void ui_shell_raise_nav(void){}
 static char snapshot_body[384];
@@ -66,9 +71,36 @@ static bool send(const char*command){
  if(m==5)lv_obj_delete(s_page.panel);
  return accepted;
 }
-static void reset(void){ui_drybox_hide();setup();live.capabilities.discovered=true;live.capabilities.has_drybox_macros=true;s_sent_mask=0;live.drybox_active_program=live.drybox_selected_program=UI_DRYBOX_PROGRAM_PLA;live.heater_on=true;ui_drybox_set_callbacks(send,status);ui_drybox_show();assert(s_page.panel);}
+static void reset(void){ui_drybox_hide();setup();commands=(1U<<DRYBOX_COMMAND_COUNT)-1;live.capabilities.discovered=true;live.capabilities.has_drybox_macros=true;s_sent_mask=0;live.drybox_active_program=live.drybox_selected_program=UI_DRYBOX_PROGRAM_PLA;live.heater_on=true;ui_drybox_set_callbacks(send,status);ui_drybox_show();assert(s_page.panel);}
 static void checks(void){
  check_status_snapshot();
+ reset();
+ commands=0;ui_drybox_refresh();
+ for (unsigned i=1;i<DRYBOX_PROGRAM_COUNT;i++)
+  assert(lv_obj_has_state(s_program_buttons[i],LV_STATE_DISABLED));
+ commands=1U<<DRYBOX_STOP_COMMAND;ui_drybox_refresh();
+ assert(!lv_obj_has_state(s_program_buttons[DRYBOX_PROGRAM_STOP],LV_STATE_DISABLED));
+ assert(lv_obj_has_state(s_program_buttons[DRYBOX_PROGRAM_RESUME],LV_STATE_DISABLED));
+ unsigned prior=sends;
+ commands=0;click(s_program_buttons[DRYBOX_PROGRAM_STOP]);
+ assert(sends==prior && lv_obj_has_state(s_program_buttons[DRYBOX_PROGRAM_STOP],LV_STATE_DISABLED));
+ commands=1U<<DRYBOX_STOP_COMMAND;ui_drybox_refresh();click(s_program_buttons[DRYBOX_PROGRAM_STOP]);
+ assert(sends==prior+1 && !strcmp(sent,"DRY_STOP"));
+ reset();
+ live.air_temp=31;live.chamber_temp=24;live.humidity=10;live.heater_target=60;live.drybox_fan_speed=50;
+ ui_drybox_refresh();
+ assert(!strcmp(lv_label_get_text(s_page.banner_label),"Monitoring"));
+ assert(!strcmp(lv_label_get_text(s_page.air_label),"--.- C"));
+ assert(!strcmp(lv_label_get_text(s_page.center_label),"--.- C"));
+ assert(!strcmp(lv_label_get_text(s_page.humidity_label),"--.-"));
+ assert(!strcmp(lv_label_get_text(s_page.heater_label),"Unavailable"));
+ assert(!strcmp(lv_label_get_text(s_page.target_label),"-- C"));
+ assert(!strcmp(lv_label_get_text(s_page.fan_label),"-- %"));
+ live.capabilities.has_drybox_environment_sensor=true;live.humidity=0;ui_drybox_refresh();
+ assert(!strcmp(lv_label_get_text(s_page.humidity_label),"0.0"));
+ assert(!strcmp(lv_label_get_text(s_page.banner_label),"Ready"));
+ live.capabilities.has_drybox_heater=true;ui_drybox_refresh();
+ assert(!strcmp(lv_label_get_text(s_page.banner_label),"Heating"));
  reset();unsigned before=sends,nt=notes;accepted=false;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+1&&s_active_program==UI_DRYBOX_PROGRAM_PLA&&notes==nt+1&&strstr(notice,"Previous program kept"));accepted=true;click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2&&s_active_program==UI_DRYBOX_PROGRAM_PLA);click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2);
  ui_drybox_hide();ui_drybox_show();click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+2);click(s_program_buttons[DRYBOX_PROGRAM_STOP]);assert(sends==before+3&&!strcmp(sent,"DRY_STOP")&&s_active_program==UI_DRYBOX_PROGRAM_PLA);live.drybox_active_program=UI_DRYBOX_PROGRAM_NONE;live.heater_on=false;ui_drybox_refresh();assert(s_active_program==UI_DRYBOX_PROGRAM_NONE);
  click(s_program_buttons[DRYBOX_PROGRAM_PETG]);assert(sends==before+3);
@@ -84,8 +116,9 @@ static void checks(void){
 #elif defined(TEST_MACROS)
 #include "macro_controller.h"
 static uint32_t catalog_generation=1;
+static unsigned catalog_count=3,catalog_total=3;
 static bool favorite_storage_ok=true,favorite_value,macro_present=true;
-void macro_controller_status(macro_controller_status_t*out){memset(out,0,sizeof(*out));out->discovered=true;out->count=out->total_count=3;out->generation=catalog_generation;}
+void macro_controller_status(macro_controller_status_t*out){memset(out,0,sizeof(*out));out->discovered=true;out->count=catalog_count;out->total_count=catalog_total;out->truncated=catalog_total>catalog_count;out->generation=catalog_generation;}
 bool macro_controller_get(size_t i,char*out,size_t n){if(i>=3)return false;snprintf(out,n,"TEST_%u",(unsigned)i);return true;}
 bool macro_controller_contains(const char *name){if(!macro_present&&!strcmp(name,"TEST_0"))return false;for(size_t i=0;i<3;i++){char candidate[64];macro_controller_get(i,candidate,sizeof(candidate));if(!strcmp(candidate,name))return true;}return false;}
 bool macro_controller_is_favorite(const char*n){(void)n;return favorite_value;}
@@ -165,9 +198,22 @@ static void checks(void){
  assert(lv_obj_has_state(s_macros->rows[0],LV_STATE_DISABLED));
  click(s_macros->rows[0]);lv_obj_send_event(s_macros->rows[0],LV_EVENT_LONG_PRESSED,NULL);
  run_macro_cb(NULL);assert(!s_confirm&&!favorite_value&&sends==before);
- ui_macros_hide();ui_macros_show(send);
+ lv_obj_t *same_root=s_root,*same_row=s_macros->rows[0];
+ ui_macros_show(send);
+ assert(same_root==s_root && same_row==s_macros->rows[0]);
  assert(s_refresh_timer&&!lv_obj_has_state(s_macros->rows[0],LV_STATE_DISABLED));
  click(s_macros->rows[0]);assert(s_confirm);
+ close_confirm();
+ strcpy(s_macros->query,"missing");macro_update_search();rebuild_macro_list();
+ assert(strstr(lv_label_get_text(s_macros->empty),"No matching"));
+ lv_obj_delete(s_macros->empty);assert(!s_macros->empty);
+ catalog_count=0;catalog_total=1;++catalog_generation;refresh_timer_cb(NULL);
+ assert(strstr(lv_label_get_text(s_macros->empty),"could not be displayed"));
+ catalog_total=0;++catalog_generation;refresh_timer_cb(NULL);
+ assert(strstr(lv_label_get_text(s_macros->empty),"No public macros"));
+ generation++;refresh_timer_cb(NULL);click(s_macros->clear_action);
+ assert(!strcmp(s_macros->query,"missing") && strstr(lv_label_get_text(s_status),"Printer changed"));
+ catalog_count=catalog_total=3;ui_macros_show(send);clear_search_cb(NULL);
  reset();before=sends;live.moonraker_ok=false;run_macro_cb(NULL);assert(sends==before);ui_macros_hide();assert(!s_root&&!s_refresh_timer&&!s_command_callback&&!s_macros->editor);
 }
 #endif

@@ -31,7 +31,7 @@ static bool ota_ui_controller_start_url(const char *url, bool save_custom_url)
     }
     if (!ota_manager_start(url)) {
         ESP_LOGE(TAG, "OTA: unable to start update");
-        ui_ota_start_failure("Another network operation is active. Close and try again.");
+        ui_ota_start_failure("The panel could not start the firmware update. Close and retry.");
         return false;
     }
     if (save_custom_url) ota_manager_set_url(url);

@@ -51,7 +51,7 @@ int main(void){
   for(int cycle=0;cycle<3;cycle++){
    ui_drybox_page_t p=fixture();
    s_page_owner=&p;s_page_generation=moonraker_config_generation();watch_page_fields();
-   ui_drybox_page_state_t s={.banner_text="READY",.air_temp=32.4f,.center_temp=35.2f,.humidity=22.5f,.heater_target=45,.heater_on=true,.fan_speed=50,.active_program=UI_DRYBOX_PROGRAM_PLA};
+   ui_drybox_page_state_t s={.command_mask=(1U<<DRYBOX_COMMAND_COUNT)-1,.banner_text="READY",.air_temp=32.4f,.center_temp=35.2f,.humidity=22.5f,.heater_target=45,.heater_on=true,.fan_speed=50,.active_program=UI_DRYBOX_PROGRAM_PLA};
    ui_drybox_page_refresh(&p,&s);same(p.air_label,"32.4 C");same(p.humidity_label,"22.5");color(p.humidity_label,UI_ACCENT_CYAN);
    same(s_program_status_label,"PLA active");assert(lv_bar_get_value(s_humidity_bar)==22);
    assert(lv_bar_get_value(s_heater_activity_bar)==100);assert(!lv_obj_has_state(s_program_buttons[DRYBOX_PROGRAM_PLA],LV_STATE_DISABLED));

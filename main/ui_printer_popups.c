@@ -1266,17 +1266,21 @@ static void open_custom_temp_cb(lv_event_t *event)
     lv_obj_set_width(s_custom_temp_textarea, LV_PCT(100));
     lv_obj_t *keyboard = ui_popup_add_keyboard(body, s_custom_temp_textarea,
         500, 200, LV_ALIGN_TOP_MID, 0, 0, LV_KEYBOARD_MODE_NUMBER);
-    if (keyboard) {
-        lv_obj_set_width(keyboard, LV_PCT(100));
-        lv_obj_add_event_cb(keyboard, custom_temp_keyboard_cb, LV_EVENT_READY, NULL);
-        lv_obj_add_event_cb(keyboard, custom_temp_keyboard_cb, LV_EVENT_CANCEL, NULL);
-    }
     lv_obj_t *footer = control_footer(s_custom_temp_popup);
     lv_obj_t *back = ui_popup_add_action_at(footer, UI_POPUP_ACTION_CANCEL,
         LV_SYMBOL_LEFT " Back", 0, 0, 160, 48, close_custom_temp_cb, NULL, NULL);
+    lv_obj_set_flex_grow(back, 1);
+    if (!keyboard) {
+        lv_obj_delete(s_custom_temp_textarea);
+        lv_label_set_text(s_custom_temp_status, ui_text("Keyboard unavailable. Go back and tap the target to retry."));
+        lv_obj_set_style_text_color(s_custom_temp_status, UI_WARN, 0);
+        return;
+    }
+    lv_obj_set_width(keyboard, LV_PCT(100));
+    lv_obj_add_event_cb(keyboard, custom_temp_keyboard_cb, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(keyboard, custom_temp_keyboard_cb, LV_EVENT_CANCEL, NULL);
     lv_obj_t *set = ui_popup_add_action_at(footer, UI_POPUP_ACTION_CONFIRM,
         LV_SYMBOL_OK " Set", 0, 0, 160, 48, set_custom_temp_cb, NULL, NULL);
-    lv_obj_set_flex_grow(back, 1);
     lv_obj_set_flex_grow(set, 1);
     ui_popup_pin_keyboard(s_custom_temp_popup,keyboard);
 }
@@ -1345,15 +1349,19 @@ static void show_control_popup(const char *title, double current_value,
     s_custom_temp_title = custom_title;
     s_custom_temp_command_prefix = custom_command_prefix;
     s_custom_temp_max = custom_max;
-    s_custom_temp_initial = isfinite(target_value) && target_value > 0.0 && custom_max > 0
-        ? (int)(fmin(target_value, custom_max) + 0.5) : 0;
+    bool live_readings = !printer_connection_reason(&live)[0];
+    bool fan_valid = isfinite(current_value) && current_value >= 0 && current_value <= 100;
+    bool current_valid = live_readings && (show_target ? ui_temperature_current_valid(current_value) : fan_valid);
+    bool target_valid = live_readings && (show_target ? ui_temperature_target_valid(target_value) : fan_valid);
+    s_custom_temp_initial = target_valid && target_value > 0 && target_value <= custom_max
+        ? (int)(target_value + 0.5) : 0;
     lv_obj_add_event_cb(popup, control_popup_deleted_cb, LV_EVENT_DELETE, NULL);
     lv_obj_t *body = control_layout(popup, title);
     char current_text[32], target_text[32];
-    if (current_value > -100.0) snprintf(current_text, sizeof(current_text), "%.0f %s", current_value, unit);
+    if (current_valid) snprintf(current_text, sizeof(current_text), "%.0f %s", current_value, unit);
     else snprintf(current_text, sizeof(current_text), "-- %s", unit);
-    if (target_value > 0.0) snprintf(target_text, sizeof(target_text), "%.0f %s", target_value, unit);
-    else if (target_value >= 0.0) snprintf(target_text, sizeof(target_text), "Off");
+    if (target_valid && target_value > 0.0) snprintf(target_text, sizeof(target_text), "%.0f %s", target_value, unit);
+    else if (target_valid) snprintf(target_text, sizeof(target_text), "Off");
     else snprintf(target_text, sizeof(target_text), "-- %s", unit);
     lv_obj_t *cards = control_grid(body, show_target ? 2 : 1);
     control_value_card(cards, show_target ? "Current" : "Current speed", current_text, UI_TEXT);
@@ -1375,7 +1383,7 @@ static void show_control_popup(const char *title, double current_value,
         double difference = target_value - preset_values[i];
         if (difference < 0.0) difference = -difference;
         control_popup_button(presets, labels[i], cmds[i], preset_values[i] == 0,
-            target_value >= 0 && difference < 0.6);
+            target_valid && difference < 0.6);
     }
     lv_obj_t *footer = control_footer(popup);
     ui_popup_add_action_at(footer, UI_POPUP_ACTION_CANCEL, LV_SYMBOL_LEFT " Back",
@@ -1558,8 +1566,11 @@ static void refresh_hotend_list(lv_timer_t *timer)
     for (size_t i = 0; i < s_hotend_row_count; ++i) {
         const moonraker_hotend_t *hotend = live ? hotend_row(i) : NULL;
         if (!hotend) {
-            ui_value_set_text(s_hotend_temp_labels[i], s_hotend_owner == moonraker_config_generation() ?
-                "Unavailable - reopen" : "Printer changed - reopen");
+            ui_value_set_text(s_hotend_name_labels[i], s_hotend_row_names[i]);
+            ui_value_set_color(s_hotend_name_labels[i], UI_TEXT_DIM, 0);
+            ui_value_set_text(s_hotend_activate_labels[i], ui_text("Make active"));
+            ui_value_set_text(s_hotend_temp_labels[i], "Unavailable - reopen");
+            ui_value_set_color(s_hotend_temp_labels[i], UI_TEXT_DIM, 0);
             lv_obj_add_state(s_hotend_temp_buttons[i], LV_STATE_DISABLED);
             lv_obj_add_state(s_hotend_activate_buttons[i], LV_STATE_DISABLED);
             continue;
@@ -1568,8 +1579,12 @@ static void refresh_hotend_list(lv_timer_t *timer)
         snprintf(name, sizeof(name), "T%u %s(%s)", ui_hotend_number(hotend, i), hotend->active ? "Active " : "", hotend->object_name);
         ui_value_set_text(s_hotend_name_labels[i], name);
         ui_value_set_color(s_hotend_name_labels[i], hotend->active ? UI_OK_BRIGHT : UI_TEXT_DIM, 0);
-        if (hotend->temperature > -100.0) snprintf(temperature, sizeof(temperature), "%.1f / %.1f C", hotend->temperature, hotend->target);
-        else snprintf(temperature, sizeof(temperature), "-- / -- C");
+        char current[8] = "--", target[8] = "--";
+        if (ui_temperature_current_valid(hotend->temperature))
+            snprintf(current, sizeof(current), "%.1f", hotend->temperature);
+        if (ui_temperature_target_valid(hotend->target))
+            snprintf(target, sizeof(target), "%.1f", hotend->target);
+        snprintf(temperature, sizeof(temperature), "%s / %s C", current, target);
         ui_value_set_text(s_hotend_temp_labels[i], temperature);
         ui_value_set_text(s_hotend_activate_labels[i], hotend->active ? ui_text(LV_SYMBOL_OK " Active") : ui_text("Make active"));
         bool disabled = hotend->active || activation_locked || s_hotend_pending ||
@@ -1625,7 +1640,8 @@ static void hotend_temperature_event_cb(lv_event_t *event)
         lv_event_get_current_target_obj(event) != s_hotend_temp_buttons[index]) return;
     moonraker_state_snapshot(&s_hotend_list_state);
     const moonraker_hotend_t *selected = hotend_row(index);
-    if (!hotend_live_here() || !selected || !hotend_name_safe(selected->object_name)) return;
+    if (!hotend_live_here() || printer_connection_reason(&s_hotend_list_state)[0] ||
+        !selected || !hotend_name_safe(selected->object_name)) return;
     moonraker_hotend_t hotend = *selected;
 
     close_hotend_list_cb(NULL);

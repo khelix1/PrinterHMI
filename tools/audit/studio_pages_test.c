@@ -275,7 +275,7 @@ static void run(void){
 static const char *banner(void){return "DRYBOX READY";}
 static void run(void){
  ui_drybox_page_t p={0};assert(ui_drybox_page_create(&p,action,banner));
- ui_drybox_page_state_t values={.banner_text="DRYBOX ACTIVE",.air_temp=48.2,.center_temp=46.8,.humidity=18,.heater_target=50,.heater_on=true,.fan_speed=75};
+ ui_drybox_page_state_t values={.command_mask=(1U<<DRYBOX_COMMAND_COUNT)-1,.banner_text="DRYBOX ACTIVE",.air_temp=48.2,.center_temp=46.8,.humidity=18,.heater_target=50,.heater_on=true,.fan_speed=75};
  ui_drybox_page_refresh(&p,&values);children_inside(p.panel);
  assert(!lv_obj_has_flag(p.panel,LV_OBJ_FLAG_SCROLLABLE));
  if(ui_theme_is_studio()){
@@ -297,6 +297,14 @@ static void run(void){
  }
  snapshot(ui_theme_is_studio()?"drybox-native":"drybox-operator-native");
  values.humidity=100;ui_drybox_page_refresh(&p,&values);children_inside(p.panel);
+ const float bad_humidity[] = {120, -1, NAN, INFINITY};
+ for (size_t i=0; i<sizeof(bad_humidity)/sizeof(bad_humidity[0]); ++i) {
+  values.humidity=bad_humidity[i];ui_drybox_page_refresh(&p,&values);
+  assert(!strcmp(lv_label_get_text(p.humidity_label),"--.-"));
+  if(ui_theme_is_studio())assert(lv_arc_get_value(s_studio_humidity_arc)==0);
+ }
+ values.humidity=37;ui_drybox_page_refresh(&p,&values);
+ if(ui_theme_is_studio())assert(lv_arc_get_value(s_studio_humidity_arc)==37);
  values.banner_text="DRYBOX OFFLINE";ui_drybox_page_refresh(&p,&values);
  if(ui_theme_is_studio())assert(lv_arc_get_value(s_studio_humidity_arc)==0);
  for(int i=1;i<DRYBOX_PROGRAM_COUNT;i++)assert(lv_obj_has_state(s_program_buttons[i],LV_STATE_DISABLED));

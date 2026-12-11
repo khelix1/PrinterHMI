@@ -13,9 +13,20 @@ static lv_timer_t *profile_test_timer_create(lv_timer_cb_t callback, uint32_t pe
 {
  return reject_profile_poll ? NULL : lv_timer_create(callback,period,data);
 }
+#include "ui_popup.h"
+static bool reject_profile_keyboard;
+static lv_obj_t *profile_test_keyboard(lv_obj_t *parent, lv_obj_t *input, int32_t width,
+                                      int32_t height, lv_align_t align, int32_t x, int32_t y,
+                                      lv_keyboard_mode_t mode)
+{
+ if (reject_profile_keyboard) return NULL;
+ return ui_popup_add_keyboard(parent,input,width,height,align,x,y,mode);
+}
+#define ui_popup_add_keyboard profile_test_keyboard
 #define lv_timer_create profile_test_timer_create
 #include "ui_printer_profiles.c"
 #undef lv_timer_create
+#undef ui_popup_add_keyboard
 #include "keyboard_layout_checks.h"
 #undef opendir
 #undef readdir
@@ -251,7 +262,10 @@ static void nested_checks(int theme,bool render)
     lv_textarea_set_text(foreign,"7129");assert(strstr(lv_label_get_text(port_feedback),"Invalid port"));lv_obj_delete(foreign);
     lv_textarea_set_text(s_editor_keyboard_value,"65536");assert(!lv_label_get_text(port_feedback)[0]);
     lv_obj_send_event(s_editor_keyboard,LV_EVENT_READY,NULL);assert(s_editor_keyboard_popup&&strstr(lv_label_get_text(port_feedback),"Invalid port"));
+    assert(!lv_obj_has_flag(port_feedback,LV_OBJ_FLAG_HIDDEN));
     lv_textarea_set_text(s_editor_keyboard_value,"7129");assert(!lv_label_get_text(port_feedback)[0]);
+    assert(lv_obj_has_flag(port_feedback,LV_OBJ_FLAG_HIDDEN));
+    keyboard_layout_check(s_editor_keyboard_popup,s_editor_keyboard,s_editor_keyboard_value);
     if(render)snapshot(theme,"keyboard");
     lv_obj_send_event(s_editor_keyboard,LV_EVENT_READY,NULL);
     assert(!s_editor_keyboard_popup&&!strcmp(lv_textarea_get_text(target),"7129"));
@@ -259,10 +273,35 @@ static void nested_checks(int theme,bool render)
     lv_obj_send_event(s_editor_keyboard,LV_EVENT_CANCEL,NULL);
     assert(!s_editor_keyboard_popup&&!strcmp(lv_textarea_get_text(target),"7129"));
     click(s_editor_name);layout(s_editor_keyboard_popup);assert(!strcmp(lv_label_get_text(lv_obj_get_child(s_editor_keyboard_popup,0)),"Edit printer name"));assert(lv_textarea_get_max_length(s_editor_keyboard_value)==MOONRAKER_CONFIG_NAME_LENGTH-1);
+    char original_name[MOONRAKER_CONFIG_NAME_LENGTH];
+    snprintf(original_name,sizeof(original_name),"%s",lv_textarea_get_text(s_editor_name));
+    /* 16 two-byte characters fit LVGL's 31-character limit, but not the saved name. */
+    const char *over="éééééééééééééééé";
+    const char *fits="éééééééééééééééx";
+    assert(strlen(over)==32 && strlen(fits)==31);
+    lv_textarea_set_text(s_editor_keyboard_value,over);
+    lv_obj_send_event(s_editor_keyboard,LV_EVENT_READY,NULL);
+    assert(s_editor_keyboard_popup && !strcmp(lv_textarea_get_text(s_editor_keyboard_value),over));
+    assert(!strcmp(lv_textarea_get_text(s_editor_name),original_name));
+    lv_obj_t *name_feedback=lv_obj_get_child(ui_form_body(s_editor_keyboard_popup),1);
+    assert(strstr(lv_label_get_text(name_feedback),"31 bytes"));
+    lv_textarea_set_text(s_editor_keyboard_value,fits);assert(lv_obj_has_flag(name_feedback,LV_OBJ_FLAG_HIDDEN));
+    click(s_editor_key_done);assert(!s_editor_keyboard_popup && !strcmp(lv_textarea_get_text(s_editor_name),fits));
+    lv_textarea_set_text(s_editor_name,original_name);click(s_editor_name);
     lv_obj_delete(s_editor_keyboard_popup);assert(!s_editor_keyboard_value&&!s_editor_keyboard_target);
     editor_auth_open_cb(NULL);layout(s_editor_auth_popup);
     assert(lv_textarea_get_password_mode(s_editor_auth_key));
     if(render)snapshot(theme,"authentication");
+    lv_textarea_set_text(s_editor_auth_key,"original-key");
+    reject_profile_keyboard=true;click(s_editor_auth_key);reject_profile_keyboard=false;
+    assert(s_editor_keyboard_popup && !s_editor_keyboard && !s_editor_key_done);
+    assert(lv_obj_has_state(s_editor_keyboard_value,LV_STATE_DISABLED) &&
+           lv_textarea_get_password_mode(s_editor_keyboard_value));
+    lv_obj_t *warning=lv_obj_get_child(ui_form_body(s_editor_keyboard_popup),1);
+    assert(strstr(lv_label_get_text(warning),"Keyboard unavailable"));
+    editor_keyboard_popup_done_cb(NULL);assert(s_editor_keyboard_popup);
+    click(s_key_cancel_action);assert(!s_editor_keyboard_popup && s_editor_auth_popup);
+    assert(!strcmp(lv_textarea_get_text(s_editor_auth_key),"original-key"));
     click(s_editor_auth_key);layout(s_editor_keyboard_popup);
     assert(lv_textarea_get_password_mode(s_editor_keyboard_value));
     assert(lv_textarea_get_max_length(s_editor_keyboard_value)==MOONRAKER_CONFIG_API_KEY_LENGTH-1);

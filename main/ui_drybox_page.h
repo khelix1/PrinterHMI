@@ -27,6 +27,7 @@ typedef struct {
 
 typedef struct {
     const char *banner_text;
+    unsigned command_mask;
     float air_temp;
     float center_temp;
     float humidity;

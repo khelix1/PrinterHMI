@@ -308,8 +308,11 @@ void ota_manager_set_url(const char *url){(void)url;}
 static bool async_rejected;
 static lv_result_t reserve_async(lv_async_cb_t cb,void *data){return async_rejected ? LV_RESULT_INVALID : lv_async_call(cb,data);}
 #define lv_async_call reserve_async
+static bool reject_url_keyboard;
+#define ui_popup_add_keyboard(...) (reject_url_keyboard ? NULL : ui_popup_add_keyboard(__VA_ARGS__))
 #define close_cb ota_editor_close_cb
 #include "ui_ota_popup.c"
+#undef ui_popup_add_keyboard
 #include "keyboard_layout_checks.h"
 #undef close_cb
 #include "ota_ui_controller.c"
@@ -344,14 +347,48 @@ static void retire_catalog(void){browser_close();}
 static void replace_catalog(void){browser_close();ui_ota_release_browser_show(chosen_update,NULL);}
 static void run(void){
  running=false;update_accept=false;update_starts=0;
- s_ota_popup=ui_popup_create(lv_layer_top(),300,200,UI_POPUP_STANDARD);
- s_ota_url_ta=lv_textarea_create(s_ota_popup);lv_textarea_set_text(s_ota_url_ta,"");s_start_cb=chosen_update;
- start_cb(NULL);assert(s_ota_popup&&s_ota_url_ta&&!update_starts&&!s_deferred_start_popup);
- assert(!strcmp(lv_textarea_get_placeholder_text(s_ota_url_ta),"Firmware URL required."));
- ui_ota_popup_close();
+ unsigned initial_starts = chosen_updates;
+ reject_url_keyboard = true;
+ ui_ota_popup_show("https://fixture/fw.bin","fixture",191,chosen_update,ota_popup_remote_bridge);
+ assert(s_ota_popup && !s_ota_kb && !s_ota_url_ta && s_camera_quiesced);
+ lv_obj_t *actions = lv_obj_get_child(s_ota_popup,-1);
+ assert(lv_obj_get_child_count(actions)==2);
+ start_cb(NULL);
+ assert(!s_deferred_start_popup && chosen_updates==initial_starts);
+ click(lv_obj_get_child(actions,1));
+ lv_tick_inc(1);lv_timer_handler();
+ assert(s_popup && !s_ota_popup && s_camera_quiesced);
+ browser_close();
+ ui_ota_popup_show("https://fixture/fw.bin","fixture",191,chosen_update,NULL);
+ actions=lv_obj_get_child(s_ota_popup,-1);
+ assert(lv_obj_get_child_count(actions)==1);
+ click(lv_obj_get_child(actions,0));
+ assert(!s_ota_popup && !s_camera_quiesced);
+ reject_url_keyboard = false;
+ ui_ota_popup_show("","fixture",191,chosen_update,NULL);
+ start_cb(NULL);
+ lv_obj_t *feedback=lv_obj_get_child(ui_ota_body(s_ota_popup),-1);
+ assert(strstr(lv_label_get_text(feedback),"Firmware URL required") && !s_deferred_start_popup);
+ char url[193]="https://fixture/";
+ size_t prefix=strlen(url);
+ memset(url+prefix,'x',190-prefix);
+ memcpy(url+190,"é",3);
+ lv_textarea_set_text(s_ota_url_ta,url);
+ assert(lv_obj_has_flag(feedback,LV_OBJ_FLAG_HIDDEN));
+ start_cb(NULL);
+ assert(!s_deferred_start_popup && strcmp(lv_textarea_get_text(s_ota_url_ta),url)==0);
+ assert(strstr(lv_label_get_text(feedback),"too long"));
+ url[189]=url[190];url[190]=url[191];url[191]=0;
+ lv_textarea_set_text(s_ota_url_ta,url);
+ assert(lv_obj_has_flag(feedback,LV_OBJ_FLAG_HIDDEN));
+ lv_obj_send_event(s_ota_kb,LV_EVENT_READY,NULL);
+ lv_tick_inc(1);lv_timer_handler();
+ assert(!s_ota_popup && chosen_updates==initial_starts+1 && !strcmp(chosen_url,url));
+ ui_ota_popup_resume_camera();
  assert(!ota_ui_controller_start_url("https://fixture/fw.bin",false));assert(s_start_failure&&update_starts==1);
  layout(s_start_failure);inside(s_start_failure,lv_screen_active());
  lv_obj_t *body=ui_ota_body(s_start_failure),*button=lv_obj_get_child(lv_obj_get_child(s_start_failure,2),0);
+ assert(strstr(lv_label_get_text(lv_obj_get_child(body,0)),"The panel could not start the firmware update"));
  inside(button,s_start_failure);buttons(s_start_failure);
  lv_obj_scroll_to_y(body,lv_obj_get_scroll_y(body)+lv_obj_get_scroll_bottom(body),LV_ANIM_OFF);
  lv_obj_update_layout(s_start_failure);assert(lv_obj_get_scroll_bottom(body)<=1);
@@ -371,6 +408,14 @@ static void run(void){
  assert(strstr(lv_label_get_text(s_progress_transfer_label),"1234.5"));
  ui_ota_progress_pump("Downloading firmware\nKeep power connected",40,1000000,2500000,true);layout(s_progress_popup);
  assert(strstr(lv_label_get_text(s_progress_label),"Keep power connected"));
+ ui_ota_progress_pump("Downloading firmware...",-1,1048576,0,true);
+ assert(!strcmp(lv_label_get_text(s_progress_pct_label),"Size unknown"));
+ assert(lv_obj_has_flag(s_progress_bar,LV_OBJ_FLAG_HIDDEN));
+ assert(!strcmp(lv_label_get_text(s_progress_bytes_label),"1.00 MiB"));
+ assert(!lv_obj_has_state(s_progress_cancel_btn,LV_STATE_DISABLED));
+ ui_ota_progress_pump("Downloading firmware",40,2097152,5242880,true);
+ assert(!lv_obj_has_flag(s_progress_bar,LV_OBJ_FLAG_HIDDEN));
+ assert(!strcmp(lv_label_get_text(s_progress_bytes_label),"2.00 MiB / 5.00 MiB"));
  /* Fractional progress, mid-animation retargeting and repeated snapshots. */
  assert(lv_bar_get_max_value(s_progress_bar)==10000);
  lv_tick_inc(180);lv_timer_handler();assert(lv_bar_get_value(s_progress_bar)==4000);

@@ -17,6 +17,7 @@ typedef struct {
     size_t count;
     size_t total_count;
     uint32_t generation;
+    unsigned drybox_command_mask; /* Includes commands beyond the browsable limit. */
 } macro_controller_status_t;
 
 /*

@@ -1,5 +1,61 @@
 # Changelog
 
+## [7.3.224-dev] - 2026-12-11
+
+- If the panel cannot start the firmware update task, it shows one failure dialog with a Close action. No progress dialog opens underneath, and the event log records “Firmware update started” only when the worker actually runs.
+
+## [7.3.223-dev] - 2026-12-11
+
+- Firmware update failures identify whether the panel was waiting for network access, opening the download, receiving the image, or installing it. A download that stalls or ends incomplete gets its own message. If the release list is still loading after 20 seconds, the update stops before requesting exclusive network access.
+
+## [7.3.222-dev] - 2026-12-11
+
+- When the firmware server does not report the image size, the download dialog shows “Size unknown” and the amount received in MiB instead of a fixed 35% bar. Known-size downloads show both received and total MiB.
+
+## [7.3.221-dev] - 2026-12-07
+
+- Custom firmware URLs are checked against the 191-byte storage limit before the editor closes. Editing clears previous feedback. If the URL editor cannot open its keyboard, Cancel and the available Releases action remain usable without starting an update.
+
+## [7.3.220-dev] - 2026-12-06
+
+- If the numeric keyboard cannot open for a custom nozzle or bed temperature, the dialog explains how to retry and offers only Back. The prefilled target cannot be submitted. Tap the target again to reopen the editor.
+
+## [7.3.219-dev] - 2026-12-05
+
+- Hotend control shows measured and target temperatures independently. An unavailable hotend keeps its name but loses its active indicator until fresh data returns. Set temp checks Klipper readiness again when tapped.
+
+## [7.3.218-dev] - 2026-12-05
+
+- Opening a temperature or part-fan popup now shows dashes for unavailable readings and leaves presets unselected when the target is unknown. A reported heater target above the panel’s entry limit remains visible, but the custom editor starts blank rather than substituting its maximum.
+
+## [7.3.217-dev] - 2026-12-05
+
+- If the Printer Profiles field editor cannot create its keyboard, it explains the failure and offers Cancel. The original field value is preserved, API keys remain masked, and tapping the field again retries the keyboard.
+
+## [7.3.216-dev] - 2026-12-05
+
+- The Printer Profiles keyboard checks the saved field’s byte limit before accepting an edit. A multibyte value that is too long stays in the keyboard for correction, with the original field unchanged. Values that fit exactly are accepted intact.
+
+## [7.3.215-dev] - 2026-12-05
+
+- Editing a rejected port in Printer Profiles now collapses the validation warning and its spacing. A second invalid submission shows the warning again without adding another row or discarding the draft.
+
+## [7.3.214-dev] - 2026-12-05
+
+- Macros now recognizes literal parameter names in spaced dot, bracket, and get lookups. Dictionary method calls and computed key fragments no longer take up suggested fields. Additional named fields remain available for dynamic parameters.
+
+## [7.3.213-dev] - 2026-12-04
+
+- Reopening Macros retries a failed live-refresh timer and restores existing rows when refresh resumes. Clear search preserves the printer-change warning on an old page. The list distinguishes no public macros, names that could not be displayed, and a search with no matches.
+
+## [7.3.212-dev] - 2026-12-04
+
+- Drybox enables PLA, PETG, Hold, Resume and Stop individually, based on the exact macros the printer reports. Sensor-only configurations remain usable for monitoring. Tapping a program rechecks its availability, including after a configuration reload.
+
+## [7.3.211-dev] - 2026-12-04
+
+- The Drybox page now shows placeholders for hardware the printer has not reported. The banner uses only detected heater and humidity readings, including a valid 0% humidity. In Studio Dark an invalid humidity reading clears the gauge; the next valid reading restores it.
+
 ## [7.3.210-dev] - 2026-12-04
 
 - Drybox Status shows a snapshot with separate Moonraker and Klipper states. Missing hardware, invalid readings, and unavailable printer data show dashes. The tablet address is labeled and is omitted when Wi-Fi has no address.

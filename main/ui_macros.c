@@ -384,6 +384,7 @@ static lv_obj_t *macro_dialog(const char *text, lv_obj_t **body)
 static void macro_action_deleted(lv_event_t *event){
     if (!s_macros) return;
     lv_obj_t *target = lv_event_get_target_obj(event);
+    if (s_macros->empty == target) s_macros->empty = NULL;
     if (s_macros->run_action == target) s_macros->run_action = NULL;
     if (s_macros->review_action == target) s_macros->review_action = NULL;
     for (size_t i = 0; i < MACRO_CONTROLLER_MAX_MACROS; ++i)
@@ -467,7 +468,8 @@ static void field_cb(lv_event_t *event) { if(event)open_editor(lv_event_get_targ
 static void search_cb(lv_event_t *event) { (void)event; open_editor(NULL, true); }
 static void clear_search_cb(lv_event_t *event)
 {
-    if (!s_macros || !s_root || s_macro_dispatching) return;
+    if (!s_macros || !s_root || s_macro_dispatching ||
+        s_macros->root_owner != moonraker_config_generation()) return;
     if(event && (!s_macros->clear_action || lv_obj_has_state(s_macros->clear_action,LV_STATE_DISABLED) ||
         lv_event_get_code(event)!=LV_EVENT_CLICKED || lv_event_get_target_obj(event)!=s_macros->clear_action ||
         lv_event_get_current_target_obj(event)!=s_macros->clear_action))return;
@@ -595,6 +597,23 @@ static const char *macro_connection_message(void)
     return NULL;
 }
 
+static void show_empty_macro_list(const char *message)
+{
+    if (!s_macros->empty) {
+        lv_obj_t *label = lv_label_create(s_list);
+        if (!label) return;
+        s_macros->empty = label;
+        lv_obj_add_event_cb(label, macro_action_deleted, LV_EVENT_DELETE, NULL);
+        lv_obj_set_width(label, LV_PCT(100));
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_add_flag(label, LV_OBJ_FLAG_FLOATING);
+        lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 24);
+        ui_apply_custom_label_style(label, UI_FONT_BODY_LARGE, UI_TEXT_DIM);
+    }
+    lv_label_set_text(s_macros->empty, ui_text(message));
+    lv_obj_remove_flag(s_macros->empty, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void rebuild_macro_list(void)
 {
     if (!s_list) {
@@ -612,6 +631,7 @@ static void rebuild_macro_list(void)
 
     if (s_status) {
         char status_text[96];
+        ui_value_set_color(s_status, UI_ACCENT_CYAN, 0);
 
         if (s_macros->connection_message) {
             snprintf(status_text, sizeof(status_text), "%s", ui_text(s_macros->connection_message));
@@ -642,27 +662,16 @@ static void rebuild_macro_list(void)
     }
 
     if (!status.discovered || status.count == 0) {
-        if (!s_macros->empty) s_macros->empty = lv_label_create(s_list);
-        lv_obj_t *empty = s_macros->empty;
-        lv_obj_remove_flag(empty, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(
-            empty,
-            status.discovered
-                ? ui_text("No public macros were reported by this printer.")
-                : ui_text(!s_refresh_timer ? "Macro list could not refresh." : s_macros->connection_message
-                    ? "Macro list will load when the printer is ready."
-                    : "Getting the macro list from the printer."));
-        lv_obj_set_width(empty, lv_pct(100));
-        lv_obj_set_style_text_align(
-            empty,
-            LV_TEXT_ALIGN_CENTER,
-            0);
-        lv_obj_add_flag(empty, LV_OBJ_FLAG_FLOATING);
-        lv_obj_align(empty, LV_ALIGN_TOP_MID, 0, 24);
-        ui_apply_custom_label_style(
-            empty,
-            UI_FONT_BODY_LARGE,
-            UI_TEXT_DIM);
+        const char *message;
+        if (!status.discovered) {
+            message = !s_refresh_timer ? "Macro list could not refresh." : s_macros->connection_message
+                ? "Macro list will load when the printer is ready."
+                : "Getting the macro list from the printer.";
+        } else {
+            message = status.total_count ? "Reported macro names could not be displayed."
+                : "No public macros were reported by this printer.";
+        }
+        show_empty_macro_list(message);
         return;
     }
 
@@ -698,6 +707,7 @@ static void rebuild_macro_list(void)
         }
         lv_obj_remove_flag(button, LV_OBJ_FLAG_HIDDEN);
         if (!s_refresh_timer) lv_obj_add_state(button, LV_STATE_DISABLED);
+        else lv_obj_remove_state(button, LV_STATE_DISABLED);
         lv_obj_set_user_data(button, (void *)(uintptr_t)(index + 1));
         lv_obj_t *icon = lv_obj_get_child(button, 0);
         lv_obj_t *label = lv_obj_get_child(button, 1);
@@ -721,10 +731,7 @@ static void rebuild_macro_list(void)
         lv_label_set_text(s_status, text);
     }
     if (!displayed) {
-        if (!s_macros->empty) s_macros->empty = ui_popup_add_body(s_list, "", 0, 24, lv_pct(100));
-        lv_obj_add_flag(s_macros->empty, LV_OBJ_FLAG_FLOATING);
-        lv_obj_remove_flag(s_macros->empty, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(s_macros->empty, "No matching macros. Clear or change the search.");
+        show_empty_macro_list("No matching macros. Clear or change the search.");
     }
 }
 
@@ -765,6 +772,7 @@ void ui_macros_show(
     s_macros->root_owner=moonraker_config_generation();
 
     if (s_root) {
+        if (!s_refresh_timer) s_refresh_timer = lv_timer_create(refresh_timer_cb, 500, NULL);
         rebuild_macro_list();
         lv_obj_move_foreground(s_root);
         return;

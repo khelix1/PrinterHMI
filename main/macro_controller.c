@@ -1,4 +1,5 @@
 #include "macro_controller.h"
+#include "drybox_commands.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,6 +167,7 @@ void macro_controller_update_from_objects(
     s_store->status.discovered =
         cJSON_IsArray(objects);
     s_store->status.count = 0;
+    s_store->status.drybox_command_mask = 0;
     s_store->status.total_count = 0;
     s_store->status.truncated = false;
 
@@ -196,6 +198,9 @@ void macro_controller_update_from_objects(
             }
 
             ++s_store->status.total_count;
+            for (unsigned i = 0; i < DRYBOX_COMMAND_COUNT; ++i) {
+                if (!strcmp(name, drybox_commands[i])) s_store->status.drybox_command_mask |= 1U << i;
+            }
 
             if (strnlen(name, MACRO_CONTROLLER_NAME_MAX) >= MACRO_CONTROLLER_NAME_MAX ||
                 s_store->status.count >= MACRO_CONTROLLER_MAX_MACROS) {

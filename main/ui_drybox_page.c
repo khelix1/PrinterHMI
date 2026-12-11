@@ -1,4 +1,5 @@
 #include "ui_drybox_page.h"
+#include "drybox_commands.h"
 #include "ui_text.h"
 #include "ui_value_update.h"
 #include "ui_page_layout_profile.h"
@@ -152,7 +153,7 @@ static drybox_program_t drybox_program_from_state(
 
 static void set_program_button_state(
     drybox_program_t active_program,
-    bool online)
+    bool online, unsigned command_mask)
 {
     for (int i = DRYBOX_PROGRAM_PLA;
          i < DRYBOX_PROGRAM_COUNT;
@@ -163,7 +164,8 @@ static void set_program_button_state(
             continue;
         }
 
-        if (online) {
+        bool enabled = online && (command_mask & (1U << (i - DRYBOX_PROGRAM_PLA)));
+        if (enabled) {
             lv_obj_clear_state(button, LV_STATE_DISABLED);
         } else {
             lv_obj_add_state(button, LV_STATE_DISABLED);
@@ -192,7 +194,7 @@ static void set_program_button_state(
 
         ui_value_set_bg_opa(
             button,
-            online
+            enabled
                 ? LV_OPA_COVER
                 : ui_theme_accessible_opacity(LV_OPA_50),
             0);
@@ -236,7 +238,7 @@ static void set_program_button_state(
 
                 case DRYBOX_PROGRAM_NONE:
                 default:
-                    status = "Ready";
+                    status = command_mask ? "Ready" : "Monitor only";
                     break;
             }
         }
@@ -249,12 +251,11 @@ static void set_program_button_state(
     }
 }
 
-static void set_humidity_presentation(float humidity)
+static void set_humidity_presentation(float humidity, bool valid)
 {
     const char *condition = "Ideal";
     lv_color_t color = UI_ACCENT_CYAN;
 
-    bool valid = isfinite(humidity) && humidity >= 0 && humidity <= 100;
     if (!valid) {
         condition = "No data";
         color = UI_TEXT_DIM;
@@ -370,12 +371,11 @@ static void drybox_button_event_cb(lv_event_t *event)
 {
     if (!event || lv_event_get_code(event) != LV_EVENT_CLICKED || !s_page_owner ||
         !s_page_owner->panel || s_page_generation != moonraker_config_generation() || !s_action_cb) return;
-    static const char *const commands[] = {"DRY_PLA","DRY_PETG","DRY_HOLD","DRY_RESUME","DRY_STOP"};
-    for (size_t i=0;i<5;++i) {
+    for (size_t i=0;i<DRYBOX_COMMAND_COUNT;++i) {
         lv_obj_t *button=s_program_buttons[i+1];
         if (button && lv_event_get_target_obj(event)==button &&
             lv_event_get_current_target_obj(event)==button && !lv_obj_has_state(button,LV_STATE_DISABLED)) {
-            s_action_cb(commands[i],event);return;
+            s_action_cb(drybox_commands[i],event);return;
         }
     }
 }
@@ -794,8 +794,7 @@ static void studio_drybox_create(ui_drybox_page_t *page)
     s_program_status_label=studio_text(p,"No program",0,330,280,UI_FONT_BODY,UI_TEXT_DIM);
     studio_rule(p,0,358,976,1);
     const char *names[]={"PLA","PETG","Hold","Resume","Stop"};
-    const char *cmds[]={"DRY_PLA","DRY_PETG","DRY_HOLD","DRY_RESUME","DRY_STOP"};
-    for(int i=0;i<5;i++)s_program_buttons[i+1]=studio_action(p,names[i],i*196,372,192,52,drybox_button_event_cb,(void*)cmds[i]);
+    for(int i=0;i<DRYBOX_COMMAND_COUNT;i++)s_program_buttons[i+1]=studio_action(p,names[i],i*196,372,192,52,drybox_button_event_cb,(void*)drybox_commands[i]);
 }
 
 bool ui_drybox_page_create(
@@ -892,12 +891,10 @@ void ui_drybox_page_refresh(
             : "DRYBOX";
 
     bool online = !drybox_banner_is_offline(banner);
-    if (s_studio_humidity_arc) {
-        int humidity=online ? (int)state->humidity : 0;
-        if(humidity<0)humidity=0;
-        if(humidity>100)humidity=100;
-        lv_arc_set_value(s_studio_humidity_arc,humidity);
-    }
+    bool humidity_valid = online && isfinite(state->humidity) &&
+                          state->humidity >= 0 && state->humidity <= 100;
+    if (s_studio_humidity_arc)
+        lv_arc_set_value(s_studio_humidity_arc, humidity_valid ? (int)state->humidity : 0);
 
     drybox_program_t active_program =
         online
@@ -955,7 +952,7 @@ void ui_drybox_page_refresh(
 
     set_program_button_state(
         active_program,
-        online);
+        online, state->command_mask);
 
     if (!online) {
         if (page->humidity_label) {
@@ -1030,7 +1027,6 @@ void ui_drybox_page_refresh(
         return;
     }
 
-    bool humidity_valid = isfinite(state->humidity) && state->humidity >= 0 && state->humidity <= 100;
     if (page->humidity_label) {
         snprintf(
             buffer,
@@ -1042,12 +1038,12 @@ void ui_drybox_page_refresh(
             page->humidity_label,
             humidity_valid ? buffer : "--.-");
         if(ui_theme_is_studio()) {
-            lv_obj_set_style_text_font(page->humidity_label, state->humidity>=100 ? &ui_studio_font_64 : &ui_studio_font_96,0);
+            lv_obj_set_style_text_font(page->humidity_label, humidity_valid && state->humidity >= 100 ? &ui_studio_font_64 : &ui_studio_font_96,0);
         }
         set_label_color(page->humidity_label, humidity_valid ? UI_ACCENT_CYAN : UI_TEXT_DIM);
     }
 
-    set_humidity_presentation(state->humidity);
+    set_humidity_presentation(state->humidity, humidity_valid);
 
     if (page->air_label) {
         bool valid = isfinite(state->air_temp) && state->air_temp >= -273.15;

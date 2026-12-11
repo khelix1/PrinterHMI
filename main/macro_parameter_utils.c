@@ -23,6 +23,18 @@ static void add_parameter(macro_parameter_catalog_t *out, const char *start, siz
     snprintf(out->names[out->count++], MACRO_PARAMETER_NAME_MAX, "%s", name);
 }
 
+static const char *skip_space(const char *p)
+{
+    while (isspace((unsigned char)*p)) ++p;
+    return p;
+}
+
+static const char *name_end(const char *p)
+{
+    while (isalnum((unsigned char)*p) || *p == '_') ++p;
+    return p;
+}
+
 void macro_parameter_detect(const char *gcode, macro_parameter_catalog_t *out)
 {
     if (!out) return;
@@ -33,26 +45,30 @@ void macro_parameter_detect(const char *gcode, macro_parameter_catalog_t *out)
         const char *found = cursor;
         cursor += 6;
         if (found != gcode && (isalnum((unsigned char)found[-1]) || found[-1] == '_')) continue;
-        const char *p = cursor;
-        char closing = 0;
-        if (!strncmp(p, ".get(", 5)) {
-            p += 5;
-            while (isspace((unsigned char)*p)) ++p;
-            if (*p != '\'' && *p != '"') continue;
-            closing = *p++;
-        } else if (*p == '[') {
-            ++p;
-            while (isspace((unsigned char)*p)) ++p;
-            if (*p != '\'' && *p != '"') continue;
-            closing = *p++;
-        } else if (*p == '.') {
-            ++p;
-            if (!strncmp(p, "get", 3) && !(isalnum((unsigned char)p[3]) || p[3] == '_')) continue;
-        } else continue;
-        const char *start = p;
-        while (isalnum((unsigned char)*p) || *p == '_') ++p;
-        if (closing && *p != closing) continue;
-        add_parameter(out, start, (size_t)(p - start));
+
+        const char *p = skip_space(cursor);
+        bool subscript = *p == '[';
+        if (!subscript) {
+            if (*p != '.') continue;
+            const char *member = skip_space(p + 1);
+            const char *end = name_end(member);
+            p = skip_space(end);
+            if (*p != '(') {
+                if (end - member != 3 || strncmp(member, "get", 3))
+                    add_parameter(out, member, (size_t)(end - member));
+                continue;
+            }
+            if (end - member != 3 || strncmp(member, "get", 3)) continue;
+        }
+
+        p = skip_space(p + 1);
+        if (*p != '\'' && *p != '"') continue;
+        char quote = *p++;
+        const char *end = name_end(p);
+        if (*end != quote) continue;
+        const char *after_key = skip_space(end + 1);
+        if (subscript ? *after_key == ']' : (*after_key == ',' || *after_key == ')'))
+            add_parameter(out, p, (size_t)(end - p));
     }
 }
 

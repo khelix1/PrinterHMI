@@ -1,4 +1,6 @@
 #include "ui_drybox.h"
+#include "drybox_commands.h"
+#include "macro_controller.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -20,10 +22,6 @@ static const char TAG[] = "ui_drybox";
 static ui_drybox_page_t s_page;
 static ui_drybox_command_cb_t s_command_cb;
 static ui_drybox_status_cb_t s_status_cb;
-enum { DRYBOX_STOP_COMMAND = 4, DRYBOX_COMMAND_COUNT };
-static const char *const s_commands[DRYBOX_COMMAND_COUNT] = {
-    "DRY_PLA", "DRY_PETG", "DRY_HOLD", "DRY_RESUME", "DRY_STOP",
-};
 static uint32_t s_drybox_owner, s_drybox_epoch, s_sent_owner;
 static uint32_t s_sent_at[DRYBOX_COMMAND_COUNT];
 static unsigned s_sent_mask;
@@ -70,8 +68,15 @@ void ui_drybox_show_status(const char *tablet_ip)
     ui_dashboard_status_popup_show("Drybox status snapshot", body);
 }
 
+static unsigned available_commands(void)
+{
+    macro_controller_status_t macros;
+    macro_controller_status(&macros);
+    return macros.drybox_command_mask;
+}
+
 static const char *drybox_banner_text_from_state(
-    const moonraker_state_t *state)
+    const moonraker_state_t *state, unsigned commands)
 {
     if (!state || !state->moonraker_ok) {
         return "DRYBOX OFFLINE";
@@ -90,7 +95,7 @@ static const char *drybox_banner_text_from_state(
         capabilities->has_drybox_environment_sensor ||
         capabilities->has_drybox_heater ||
         capabilities->has_drybox_fan ||
-        capabilities->has_drybox_macros;
+        capabilities->has_drybox_macros || commands;
 
     if (capabilities->discovered && !available) {
         return "DRYBOX UNAVAILABLE";
@@ -98,11 +103,11 @@ static const char *drybox_banner_text_from_state(
 
     if (!capabilities->discovered && !available) return "DRYBOX CHECKING";
 
-    if (state->heater_on) {
+    if (capabilities->has_drybox_heater && state->heater_on) {
         return "DRYBOX HEATING";
     }
 
-    if (state->humidity > 0.0 && state->humidity < 20.0) {
+    if (capabilities->has_drybox_environment_sensor && state->humidity >= 0.0 && state->humidity < 20.0) {
         return "DRYBOX READY";
     }
 
@@ -114,7 +119,7 @@ static const char *drybox_banner_text(void)
 {
     moonraker_state_t state;
     moonraker_state_snapshot(&state);
-    return drybox_banner_text_from_state(&state);
+    return drybox_banner_text_from_state(&state, available_commands());
 }
 
 
@@ -131,14 +136,17 @@ static void refresh_from_state(void)
     s_active_program = same ? (ui_drybox_program_t)state.drybox_active_program :
                               UI_DRYBOX_PROGRAM_NONE;
 
+    const moonraker_capabilities_t *caps = &state.capabilities;
+    unsigned commands = same ? available_commands() : 0;
     ui_drybox_page_state_t page_state = {
-        .banner_text = same ? drybox_banner_text_from_state(&state) : "DRYBOX OFFLINE / PRINTER CHANGED",
-        .air_temp = state.air_temp,
-        .center_temp = state.chamber_temp,
-        .humidity = state.humidity,
-        .heater_target = state.heater_target,
-        .heater_on = state.heater_on,
-        .fan_speed = state.drybox_fan_speed,
+        .command_mask = commands,
+        .banner_text = same ? drybox_banner_text_from_state(&state, commands) : "DRYBOX OFFLINE / PRINTER CHANGED",
+        .air_temp = caps->has_drybox_environment_sensor ? state.air_temp : NAN,
+        .center_temp = caps->has_drybox_center_sensor ? state.chamber_temp : NAN,
+        .humidity = caps->has_drybox_environment_sensor ? state.humidity : NAN,
+        .heater_target = caps->has_drybox_heater ? state.heater_target : NAN,
+        .heater_on = caps->has_drybox_heater && state.heater_on,
+        .fan_speed = caps->has_drybox_fan ? state.drybox_fan_speed : NAN,
         .active_program = s_active_program,
     };
 
@@ -155,7 +163,7 @@ static void drybox_page_action(
     if (event && lv_event_get_code(event) != LV_EVENT_CLICKED) return;
     if (!strcmp(command,"DRY_STATUS")) { if(s_status_cb)s_status_cb(event);return; }
     unsigned action = 0;
-    while (action < DRYBOX_COMMAND_COUNT && strcmp(command, s_commands[action])) ++action;
+    while (action < DRYBOX_COMMAND_COUNT && strcmp(command, drybox_commands[action])) ++action;
     if (action == DRYBOX_COMMAND_COUNT || !s_command_cb) return;
     uint32_t owner=s_drybox_owner,epoch=s_drybox_epoch;
     lv_obj_t *panel=s_page.panel;
@@ -163,13 +171,18 @@ static void drybox_page_action(
     if (s_page.panel != panel || epoch != s_drybox_epoch || owner != moonraker_config_generation()) return;
     const char *reason=printer_connection_reason(&live);
     if(reason[0]){ui_toast_show(UI_STATUS_DANGER,"DRYBOX",reason);return;}
+    if (!(available_commands() & (1U << action))) {
+        refresh_from_state();
+        ui_toast_show(UI_STATUS_INFO, "DRYBOX", "Program macro unavailable on this printer.");
+        return;
+    }
     if (s_sent_owner == owner && (s_sent_mask & (1U << action)) && lv_tick_elaps(s_sent_at[action]) < 5000) {
         ui_toast_show(UI_STATUS_INFO,"DRYBOX","Command already sent. Check printer before repeating.");
         return;
     }
     ui_drybox_command_cb_t send=s_command_cb;
     s_drybox_dispatching=true;
-    bool accepted=send(s_commands[action]);
+    bool accepted=send(drybox_commands[action]);
     s_drybox_dispatching=false;
     if (accepted && owner == moonraker_config_generation()) {
         if (s_sent_owner != owner) s_sent_mask = 0;

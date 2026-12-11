@@ -186,7 +186,7 @@ static void transfer_record(esp_https_ota_handle_t handle)
     if (total > 0) s_progress.total = total;
     if (!s_cancel_requested) {
         s_progress.percent = s_progress.total > 0
-            ? (int)((int64_t)s_progress.bytes * 100 / s_progress.total) : 35;
+            ? (int)((int64_t)s_progress.bytes * 100 / s_progress.total) : -1;
         if (s_progress.percent > 99) s_progress.percent = 99;
         memcpy(s_progress.text, "Downloading firmware...", sizeof("Downloading firmware..."));
     }
@@ -229,10 +229,15 @@ static void update_task(void *arg)
              "task starting");
 
 
+    operator_event_log_add(
+        OPERATOR_EVENT_INFO,
+        "Firmware update started");
+
     s_worker_http = NULL;
     esp_https_ota_handle_t ota_handle = NULL;
     esp_err_t result = ESP_FAIL;
     bool network_owned = false;
+    const char *failure_message = "Network is busy. Wait for other operations to finish and retry.";
 
     set_state("Preparing Network...", 5);
 
@@ -240,7 +245,7 @@ static void update_task(void *arg)
     /* The release browser loads GitHub metadata asynchronously. Do not claim
      * the OTA exclusive lane while that task is still using the shared lane;
      * otherwise the catalog sees the exclusive bit and both operations race. */
-    for (int elapsed_ms = 0; elapsed_ms < 20000; elapsed_ms += 50) {
+    for (int elapsed_ms = 0; ; elapsed_ms += 50) {
         if (s_cancel_requested) {
             goto cancelled;
         }
@@ -249,6 +254,12 @@ static void update_task(void *arg)
         ota_release_catalog_snapshot(&catalog_snapshot);
         if (catalog_snapshot.state != OTA_RELEASE_CATALOG_LOADING) {
             break;
+        }
+
+        if (elapsed_ms >= 20000) {
+            failure_message = "Release list is still loading. Wait for it to finish and retry.";
+            result = ESP_ERR_TIMEOUT;
+            goto failed;
         }
 
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -294,7 +305,7 @@ static void update_task(void *arg)
         goto failed;
     }
 
-    /* Allow the final SDIO/TCP teardown traffic to settle before OTA. */
+    failure_message = "Could not open the firmware download. Check the URL and Wi-Fi connection.";
 
     set_state("Checking Server...", 10);
 
@@ -334,6 +345,7 @@ static void update_task(void *arg)
     s_progress.downloading = true;
     portEXIT_CRITICAL(&s_progress_lock);
 
+    failure_message = "Firmware download failed. Check the connection and firmware file.";
     bool short_reads = false;
     int last_bytes = 0;
     int64_t last_data_us = download_started;
@@ -365,6 +377,7 @@ static void update_task(void *arg)
         if (s_cancel_requested) goto cancelled;
         if (result == ESP_ERR_HTTPS_OTA_IN_PROGRESS &&
             now - last_data_us >= 15000000) {
+            failure_message = "Firmware download stalled. Check the connection and retry.";
             result = ESP_ERR_TIMEOUT;
             goto failed;
         }
@@ -385,6 +398,7 @@ static void update_task(void *arg)
     }
 
     if (!esp_https_ota_is_complete_data_received(ota_handle)) {
+        failure_message = "Firmware download is incomplete. Check the file and retry.";
         result = ESP_FAIL;
         goto failed;
     }
@@ -401,6 +415,7 @@ static void update_task(void *arg)
     transfer_end();
     set_state("Validating Firmware...", 99);
 
+    failure_message = "Firmware installation failed. Check that the image is valid for this panel.";
     result = esp_https_ota_finish(ota_handle);
     ota_handle = NULL;
     s_worker_http = NULL;
@@ -438,9 +453,7 @@ failed:
         ota_handle = NULL;
     }
 
-    set_state(
-        "OTA failed. Check server URL and WiFi.",
-        0);
+    set_state(failure_message, 0);
 
     ESP_LOGE(TAG,
              "failed: %s",
@@ -522,14 +535,9 @@ bool ota_manager_start(const char *url)
     portEXIT_CRITICAL(&s_progress_lock);
 
     snprintf(s_task_url, sizeof(s_task_url), "%s", url);
-    ui_ota_progress_show(ota_manager_cancel);
 
     ESP_LOGI(TAG,
              "starting firmware update task");
-
-    operator_event_log_add(
-        OPERATOR_EVENT_INFO,
-        "Firmware update started");
 
     BaseType_t result = xTaskCreate(
         update_task,
@@ -555,6 +563,7 @@ bool ota_manager_start(const char *url)
         return false;
     }
 
+    ui_ota_progress_show(ota_manager_cancel);
     return true;
 }
 

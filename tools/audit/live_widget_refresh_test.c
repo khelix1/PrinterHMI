@@ -89,6 +89,17 @@ int main(void){
    ui_devices_live_values_update();same(labels[0],"-- / 0.0 C");same(labels[2],"1%");
    snapshot.bed_target=NAN;snapshot.part_fan_speed=-1;
    ui_devices_live_values_update();same(labels[0],"Waiting for data");same(labels[2],"Waiting for data");
+   snapshot.bed_temp=-4;snapshot.bed_target=-1;
+   ui_devices_live_values_update();same(labels[0],"-4.0 / -- C");
+   strcpy(devices[2].object_name,"extruder2");
+   snapshot.hotend_count=1;strcpy(snapshot.hotends[0].object_name,"extruder2");
+   snapshot.hotends[0].temperature=1001;snapshot.hotends[0].target=210;
+   ui_devices_live_values_update();same(labels[2],"-- / 210.0 C");
+   strcpy(devices[2].object_name,"heater_generic drybox_heater");
+   snapshot.heater_target=-1;
+   ui_devices_live_values_update();same(labels[2],"Waiting for data");
+   snapshot.heater_target=0;snapshot.heater_on=false;
+   ui_devices_live_values_update();same(labels[2],"OFF  TARGET 0 C");
    strcpy(devices[2].object_name,"sht3x drybox_env");
    snapshot.air_temp=-5;snapshot.humidity=INFINITY;
    ui_devices_live_values_update();same(labels[2],"-5.0 C  --% RH");

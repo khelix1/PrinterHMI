@@ -30,9 +30,59 @@ int64_t esp_timer_get_time(void){return now;}
 void test_enter(void){assert(!depth);depth++;}
 void test_exit(void){assert(depth==1);depth=0;if(swap_after_unlock&&!--swap_after_unlock)device_catalog_controller_update_from_objects(replacement);}
 static cJSON *parse(const char *text){cJSON *r=cJSON_Parse(text);assert(r);return r;}
+static void check_catalog_readings(void)
+{
+ const char *fields;
+ assert(!device_catalog_controller_subscription_fields("extruder3",&fields));
+ assert(device_catalog_controller_subscription_fields("extruder4",&fields) && strstr(fields,"target"));
+ assert(!device_catalog_controller_has_live_value_source("extruder_stepper feeder"));
+ cJSON *catalog=parse("[\"heater_bed\",\"extruder4\",\"fan_generic exhaust\",\"tmc2209 stepper_y\",\"extruder_stepper feeder\"]");
+ device_catalog_controller_update_from_objects(catalog);
+ cJSON_Delete(catalog);
+ cJSON *status=parse("{\"heater_bed\":{\"temperature\":65,\"target\":65}}");
+ assert(!device_catalog_controller_merge_status(status));
+ cJSON_Delete(status);
+ status=parse("{\"extruder4\":{\"target\":0},\"fan_generic exhaust\":{\"rpm\":1250},\"tmc2209 stepper_y\":{\"hold_current\":0.35}}");
+ assert(device_catalog_controller_merge_status(status));
+ cJSON_Delete(status);
+ for(size_t i=0;i<5;i++){
+  device_descriptor_t item;
+  assert(device_catalog_controller_get(i,&item));
+  if(!strcmp(item.object_name,"heater_bed"))assert(!item.live_value_valid);
+  else if(!strcmp(item.object_name,"extruder_stepper feeder"))assert(item.kind==DEVICE_KIND_MOTION && !item.controllable);
+  else {
+   assert(item.live_value_valid);
+   if(!strcmp(item.object_name,"extruder4"))assert(!strcmp(item.live_value,"TARGET 0.0 C"));
+   else if(!strcmp(item.object_name,"fan_generic exhaust"))assert(!strcmp(item.live_value,"1250 RPM"));
+   else assert(!strcmp(item.live_value,"HOLD 0.35 A"));
+  }
+ }
+}
+static void check_output_updates(void)
+{
+ const char *names[]={"output_pin case_led","output_pin aux","pwm_tool spindle","servo arm"};
+ for(size_t i=0;i<sizeof(names)/sizeof(names[0]);i++){
+  cJSON *catalog=cJSON_CreateArray();cJSON_AddItemToArray(catalog,cJSON_CreateString(names[i]));
+  device_catalog_controller_update_from_objects(catalog);cJSON_Delete(catalog);
+  const char *updates[]={"{\"value\":0.5}","{\"other\":0}","{\"value\":null}","{\"value\":0}",
+                         "{\"value\":1e999}","{\"value\":1}","{\"value\":2}",
+                         "{\"value\":0.004}","{\"value\":0.005}","{\"value\":0}"};
+  const char *expected[]={"50%","50%",NULL,"0%",NULL,"100%",i==0?NULL:"2.00","<1%","1%","0%"};
+  assert(sizeof(updates)==sizeof(expected));
+  for(size_t j=0;j<sizeof(updates)/sizeof(updates[0]);j++){
+   cJSON *status=cJSON_CreateObject();cJSON_AddItemToObject(status,names[i],parse(updates[j]));
+   assert(device_catalog_controller_merge_status(status)==(j!=1));cJSON_Delete(status);
+   device_descriptor_t item;assert(device_catalog_controller_get(0,&item));
+   assert(item.live_value_valid==(expected[j]!=NULL));
+   assert(!strcmp(item.live_value,expected[j]?expected[j]:""));
+  }
+ }
+}
 static cJSON *response(double id){cJSON *r=cJSON_CreateObject();assert(r);cJSON *n=cJSON_AddNumberToObject(r,"id",0);assert(n);n->valuedouble=id;cJSON *result=cJSON_AddObjectToObject(r,"result");assert(result&&cJSON_AddStringToObject(result,"x","TRIGGERED"));return r;}
 int main(void){
  assert(device_catalog_controller_init()&&motion_diagnostics_controller_init());
+ check_catalog_readings();
+ check_output_updates();
  replacement=parse("[\"temperature_sensor chamber\"]");device_catalog_controller_update_from_objects(replacement);
  cJSON *status=parse("{\"temperature_sensor chamber\":{\"temperature\":42.5}}");
  assert(device_catalog_controller_merge_status(status));device_descriptor_t device;assert(device_catalog_controller_get(0,&device)&&device.live_value_valid&&strstr(device.live_value,"42.5"));

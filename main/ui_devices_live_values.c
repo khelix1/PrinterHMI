@@ -1,5 +1,6 @@
 #include "ui_devices_live_values.h"
 #include "ui_text.h"
+#include "ui_temperature_reading.h"
 #include "ui_text_fit.h"
 #include "ui_value_update.h"
 
@@ -40,8 +41,8 @@ static void format_temperature_pair(char *out, size_t size, double actual,
                                     double target, bool active)
 {
     char actual_text[24] = "--", target_text[24] = "--";
-    if (temperature_available(actual)) lv_snprintf(actual_text, sizeof(actual_text), "%.1f", actual);
-    if (temperature_available(target)) lv_snprintf(target_text, sizeof(target_text), "%.1f", target);
+    if (ui_temperature_current_valid(actual)) lv_snprintf(actual_text, sizeof(actual_text), "%.1f", actual);
+    if (ui_temperature_target_valid(target)) lv_snprintf(target_text, sizeof(target_text), "%.1f", target);
     lv_snprintf(out, size, "%s / %s C%s", actual_text, target_text, active ? "  ACTIVE" : "");
 }
 
@@ -65,7 +66,7 @@ static bool format_known_live_value(
         if (strcmp(
                 device->object_name,
                 hotend->object_name) == 0) {
-             if (!temperature_available(hotend->temperature) && !temperature_available(hotend->target))
+             if (!ui_temperature_current_valid(hotend->temperature) && !ui_temperature_target_valid(hotend->target))
                  return false;
              format_temperature_pair(output, output_size, hotend->temperature, hotend->target, hotend->active);
             return true;
@@ -73,7 +74,7 @@ static bool format_known_live_value(
     }
 
     if (strcmp(device->object_name, "heater_bed") == 0) {
-        if (!temperature_available(state->bed_temp) && !temperature_available(state->bed_target))
+        if (!ui_temperature_current_valid(state->bed_temp) && !ui_temperature_target_valid(state->bed_target))
             return false;
         format_temperature_pair(output, output_size, state->bed_temp, state->bed_target, false);
         return true;
@@ -117,7 +118,7 @@ static bool format_known_live_value(
     if (strcmp(
             device->object_name,
              "heater_generic drybox_heater") == 0) {
-        if (!temperature_available(state->heater_target)) return false;
+        if (!ui_temperature_target_valid(state->heater_target)) return false;
         lv_snprintf(
             output,
             output_size,
@@ -303,7 +304,7 @@ void ui_devices_live_values_update(void)
                 value,
                 sizeof(value))) {
             text = value;
-        } else if (device.live_value_valid && strcmp(device.object_name, "temperature_sensor drybox_center") != 0) {
+        } else if (device.live_value_valid) {
             text = device.live_value;
         } else {
             bool expects_live_value =

@@ -4,7 +4,7 @@
 #include <stdint.h>
 struct cJSON;
 typedef struct {
-    /* session retires gestures on reconnect or discovered availability changes. */
+    /* session retires gestures on reconnect, configuration changes or loss of a live reading. */
     uint32_t generation, session;
     bool discovered, available, configured, pwm, known, pending;
     double scale, value;

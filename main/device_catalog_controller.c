@@ -34,6 +34,20 @@ static bool starts_with(
 }
 
 
+static bool numbered_extruder(const char *name)
+{
+    return starts_with(name, "extruder") && name[8] &&
+           strspn(name + 8, "0123456789") == strlen(name + 8);
+}
+
+
+static bool has_output_value(const char *name)
+{
+    return starts_with(name, "output_pin ") || starts_with(name, "pwm_tool ") ||
+           starts_with(name, "servo ");
+}
+
+
 static device_kind_t classify_object(
     const char *name)
 {
@@ -42,7 +56,7 @@ static device_kind_t classify_object(
     }
 
     if (strcmp(name, "heater_bed") == 0 ||
-        starts_with(name, "extruder") ||
+        strcmp(name, "extruder") == 0 || numbered_extruder(name) ||
         starts_with(name, "heater_generic ") ||
         starts_with(name, "temperature_fan ")) {
         return DEVICE_KIND_THERMAL;
@@ -60,18 +74,17 @@ static device_kind_t classify_object(
         return DEVICE_KIND_POWER;
     }
 
-    if (starts_with(name, "output_pin ") ||
-        starts_with(name, "pwm_tool ") ||
+    if (has_output_value(name) ||
         starts_with(name, "led ") ||
         starts_with(name, "neopixel ") ||
-        starts_with(name, "dotstar ") ||
-        starts_with(name, "servo ")) {
+        starts_with(name, "dotstar ")) {
         return DEVICE_KIND_OUTPUT;
     }
 
     if (strcmp(name, "stepper_enable") == 0 ||
         strcmp(name, "toolhead") == 0 ||
         starts_with(name, "tmc") ||
+        starts_with(name, "extruder_stepper ") ||
         starts_with(name, "manual_stepper ") ||
         starts_with(name, "dual_carriage")) {
         return DEVICE_KIND_MOTION;
@@ -97,6 +110,23 @@ static device_kind_t classify_object(
 }
 
 
+static bool uses_core_status(const char *object_name)
+{
+    return strcmp(object_name, "heater_bed") == 0 ||
+        strcmp(object_name, "fan") == 0 ||
+        strcmp(object_name, "toolhead") == 0 ||
+        strcmp(object_name, "extruder") == 0 ||
+        strcmp(object_name, "extruder1") == 0 || strcmp(object_name, "extruder2") == 0 ||
+        strcmp(object_name, "extruder3") == 0 ||
+        starts_with(object_name, "filament_switch_sensor ") ||
+        starts_with(object_name, "filament_motion_sensor ") ||
+        strcmp(object_name, "temperature_sensor drybox_center") == 0 ||
+        strcmp(object_name, "sht3x drybox_env") == 0 ||
+        strcmp(object_name, "heater_generic drybox_heater") == 0 ||
+        strcmp(object_name, "fan_generic drybox_fan") == 0;
+}
+
+
 bool device_catalog_controller_subscription_fields(
     const char *object_name,
     const char **fields_out)
@@ -114,16 +144,7 @@ bool device_catalog_controller_subscription_fields(
      * them out here prevents duplicate JSON keys and preserves their existing
      * specialized state handling.
      */
-    if (strcmp(object_name, "heater_bed") == 0 ||
-        strcmp(object_name, "fan") == 0 ||
-        strcmp(object_name, "toolhead") == 0 ||
-        starts_with(object_name, "extruder") ||
-        starts_with(object_name, "filament_switch_sensor ") ||
-        starts_with(object_name, "filament_motion_sensor ") ||
-        strcmp(object_name, "temperature_sensor drybox_center") == 0 ||
-        strcmp(object_name, "sht3x drybox_env") == 0 ||
-        strcmp(object_name, "heater_generic drybox_heater") == 0 ||
-        strcmp(object_name, "fan_generic drybox_fan") == 0) {
+    if (uses_core_status(object_name)) {
         return false;
     }
 
@@ -132,7 +153,7 @@ bool device_catalog_controller_subscription_fields(
         return true;
     }
 
-    if (starts_with(object_name, "heater_generic ")) {
+    if (starts_with(object_name, "heater_generic ") || numbered_extruder(object_name)) {
         *fields_out = "[\"temperature\",\"target\",\"power\"]";
         return true;
     }
@@ -165,9 +186,7 @@ bool device_catalog_controller_subscription_fields(
         return true;
     }
 
-    if (starts_with(object_name, "output_pin ") ||
-        starts_with(object_name, "pwm_tool ") ||
-        starts_with(object_name, "servo ")) {
+    if (has_output_value(object_name)) {
         *fields_out = "[\"value\"]";
         return true;
     }
@@ -191,16 +210,7 @@ bool device_catalog_controller_has_live_value_source(
     }
 
     /* Values for these objects already come from PrinterHMI's core state. */
-    if (strcmp(object_name, "heater_bed") == 0 ||
-        strcmp(object_name, "fan") == 0 ||
-        strcmp(object_name, "toolhead") == 0 ||
-        starts_with(object_name, "extruder") ||
-        starts_with(object_name, "filament_switch_sensor ") ||
-        starts_with(object_name, "filament_motion_sensor ") ||
-        strcmp(object_name, "temperature_sensor drybox_center") == 0 ||
-        strcmp(object_name, "sht3x drybox_env") == 0 ||
-        strcmp(object_name, "heater_generic drybox_heater") == 0 ||
-        strcmp(object_name, "fan_generic drybox_fan") == 0) {
+    if (uses_core_status(object_name)) {
         return true;
     }
 
@@ -361,6 +371,20 @@ static double status_percent(double value)
 }
 
 
+static void format_output_value(char *output, size_t size, double value)
+{
+    if (value >= 0.0 && value <= 1.01) {
+        long percent = lround(value * 100.0);
+        if (value > 0 && percent == 0)
+            snprintf(output, size, "<1%%");
+        else
+            snprintf(output, size, "%ld%%", percent);
+    } else {
+        snprintf(output, size, "%.2f", value);
+    }
+}
+
+
 static bool format_generic_status_value(
     const device_descriptor_t *device,
     const cJSON *object,
@@ -384,13 +408,13 @@ static bool format_generic_status_value(
     bool has_temperature =
         status_number(object, "temperature", &temperature);
     bool has_target =
-        status_number(object, "target", &target);
+        status_number(object, "target", &target) && target >= 0;
     bool has_power =
         status_number(object, "power", &power);
     bool has_speed =
         status_number(object, "speed", &speed);
     bool has_rpm =
-        status_number(object, "rpm", &rpm);
+        status_number(object, "rpm", &rpm) && rpm >= 0;
     bool has_humidity =
         status_number(object, "humidity", &humidity);
     bool has_pressure =
@@ -399,10 +423,15 @@ static bool format_generic_status_value(
         status_number(object, "value", &value);
 
     double run_current, hold_current;
+    bool has_hold_current = status_number(object, "hold_current", &hold_current) && hold_current >= 0;
     if (status_number(object, "run_current", &run_current)) {
-        if (status_number(object, "hold_current", &hold_current))
+        if (has_hold_current)
             snprintf(output, output_size, "RUN %.2f A / HOLD %.2f A", run_current, hold_current);
         else snprintf(output, output_size, "RUN %.2f A", run_current);
+        return true;
+    }
+    if (has_hold_current) {
+        snprintf(output, output_size, "HOLD %.2f A", hold_current);
         return true;
     }
     if (has_temperature && has_target) {
@@ -453,6 +482,16 @@ static bool format_generic_status_value(
         return true;
     }
 
+    if (has_rpm) {
+        snprintf(output, output_size, "%.0f RPM", rpm);
+        return true;
+    }
+
+    if (has_target) {
+        snprintf(output, output_size, "TARGET %.1f C", target);
+        return true;
+    }
+
     if (has_power) {
         snprintf(
             output,
@@ -481,15 +520,7 @@ static bool format_generic_status_value(
     }
 
     if (has_value) {
-        snprintf(
-            output,
-            output_size,
-            value >= 0.0 && value <= 1.01
-                ? "%.0f%%"
-                : "%.2f",
-            value >= 0.0 && value <= 1.01
-                ? value * 100.0
-                : value);
+        format_output_value(output, output_size, value);
         return true;
     }
 
@@ -550,7 +581,7 @@ bool device_catalog_controller_merge_status(
     cJSON_ArrayForEach(object, status) {
         if (!object->string ||
             !object->string[0] ||
-            !cJSON_IsObject(object)) {
+            !cJSON_IsObject(object) || uses_core_status(object->string)) {
             continue;
         }
 
@@ -588,6 +619,13 @@ bool device_catalog_controller_merge_status(
             if (!moonraker_sensor_temperature_update(object, &temperature)) continue;
             valid = temperature != -999.0;
             if (valid) snprintf(formatted, sizeof(formatted), "%.1f C", temperature);
+        } else if (has_output_value(device.object_name)) {
+            const cJSON *value = cJSON_GetObjectItemCaseSensitive(object, "value");
+            if (!value) continue;
+            valid = cJSON_IsNumber(value) && isfinite(value->valuedouble);
+            if (valid && strcmp(device.object_name, "output_pin case_led") == 0)
+                valid = value->valuedouble >= 0 && value->valuedouble <= 1;
+            if (valid) format_output_value(formatted, sizeof(formatted), value->valuedouble);
         } else if (!format_generic_status_value(&device, object, formatted, sizeof(formatted))) {
             continue;
         }

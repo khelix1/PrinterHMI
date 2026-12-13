@@ -80,8 +80,22 @@ static void run(void)
  send_ok=true;refresh(NULL);
  before=sends;
  lv_obj_send_event(s_slider,LV_EVENT_PRESSED,NULL);
+ lv_obj_add_state(s_slider,LV_STATE_PRESSED);
  lv_slider_set_value(s_slider,35,LV_ANIM_OFF);
+ lv_obj_send_event(s_slider,LV_EVENT_VALUE_CHANGED,NULL);
+ refresh(NULL);
+ assert(lv_slider_get_value(s_slider)==35 && strstr(lv_label_get_text(s_value),"35%"));
  lv_obj_send_event(s_slider,LV_EVENT_PRESS_LOST,NULL);
+ assert(lv_slider_get_value(s_slider)==0 && !strcmp(lv_label_get_text(s_value),"Brightness: 0%"));
+ lv_obj_remove_state(s_slider,LV_STATE_PRESSED);
+ lv_obj_send_event(s_slider,LV_EVENT_RELEASED,NULL);assert(sends==before);
+ lv_obj_send_event(s_slider,LV_EVENT_PRESSED,NULL);
+ lv_obj_add_state(s_slider,LV_STATE_PRESSED);
+ lv_slider_set_value(s_slider,50,LV_ANIM_OFF);
+ connected=false;refresh(NULL);
+ assert(lv_slider_get_value(s_slider)==0 && !strcmp(lv_label_get_text(s_value),"Brightness: --"));
+ lv_obj_remove_state(s_slider,LV_STATE_PRESSED);
+ connected=true;refresh(NULL);
  lv_obj_send_event(s_slider,LV_EVENT_RELEASED,NULL);assert(sends==before);
  lv_obj_send_event(s_slider,LV_EVENT_PRESSED,NULL);
  prepare(true); /* Reconnect to the same printer before the next UI refresh. */
@@ -95,8 +109,21 @@ static void run(void)
  case_lighting_status_json(old,strlen(old),generation);
  lv_slider_set_value(s_slider,45,LV_ANIM_OFF);lv_obj_send_event(s_slider,LV_EVENT_RELEASED,NULL);
  assert(sends==before);
- /* Repeating unchanged discovery must not cancel an otherwise valid gesture. */
+ /* Changes between refreshes must invalidate the held gesture even after recovery. */
+ const char *missing="{\"result\":{\"status\":{\"output_pin case_led\":{\"value\":null}}}}";
  lv_obj_send_event(s_slider,LV_EVENT_PRESSED,NULL);
+ case_lighting_status_json(missing,strlen(missing),generation);
+ case_lighting_status_json(old,strlen(old),generation);
+ lv_slider_set_value(s_slider,55,LV_ANIM_OFF);lv_obj_send_event(s_slider,LV_EVENT_RELEASED,NULL);
+ assert(sends==before && lv_slider_get_value(s_slider)==0);
+ cJSON *scaled=cJSON_Parse("{\"output_pin case_led\":{\"pwm\":true,\"scale\":255}}");
+ lv_obj_send_event(s_slider,LV_EVENT_PRESSED,NULL);
+ case_lighting_config(scaled,generation);
+ lv_slider_set_value(s_slider,55,LV_ANIM_OFF);lv_obj_send_event(s_slider,LV_EVENT_RELEASED,NULL);
+ assert(sends==before && lv_slider_get_value(s_slider)==0);
+ /* Repeating unchanged configuration/discovery preserves a fresh gesture. */
+ lv_obj_send_event(s_slider,LV_EVENT_PRESSED,NULL);
+ case_lighting_config(scaled,generation);cJSON_Delete(scaled);
  catalog=cJSON_Parse("[\"output_pin case_led\"]");case_lighting_objects(catalog,generation);cJSON_Delete(catalog);
  lv_slider_set_value(s_slider,45,LV_ANIM_OFF);lv_obj_send_event(s_slider,LV_EVENT_RELEASED,NULL);
  assert(sends==before+1&&sent_percent==45);before=sends;

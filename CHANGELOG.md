@@ -1,5 +1,25 @@
 # Changelog
 
+## [7.3.229-dev] - 2026-12-12
+
+- Devices now shows `<1%` for positive output levels that would round to zero. A case light at 0.4% reads `<1%`, at 0.5% it reads `1%`, and a reported zero reads `0%`, matching Lighting.
+
+## [7.3.228-dev] - 2026-12-12
+
+- Devices clears the last reading for an output pin, PWM tool, or servo when the printer explicitly reports a nonnumeric or nonfinite value. The case light also rejects values outside its 0–1 brightness range. Unrelated partial updates preserve the reading, and a reported zero still displays as 0%.
+
+## [7.3.227-dev] - 2026-12-12
+
+- Lighting discards a held brightness drag if the output configuration changes or its live reading becomes unavailable, even if it recovers before release. A fresh drag works with the current configuration; receiving the same configuration again does not interrupt it.
+
+## [7.3.226-dev] - 2026-12-12
+
+- If a brightness drag is cancelled, Lighting restores the reported brightness even while the screen is still pressed. Losing the live connection clears the reading, and releasing the interrupted drag after reconnecting sends no command.
+
+## [7.3.225-dev] - 2026-12-12
+
+- Devices now uses the printer’s live state for core devices without falling back to cached catalog text. Bed and hotend rows preserve valid partial temperatures, and an invalid drybox heater target no longer appears as a real setting. Generic device rows can show target-only, RPM-only and hold-current-only updates. Additional numbered extruders beyond the four core hotends receive generic thermal readings; extruder steppers appear under Motion.
+
 ## [7.3.224-dev] - 2026-12-11
 
 - If the panel cannot start the firmware update task, it shows one failure dialog with a Close action. No progress dialog opens underneath, and the event log records “Firmware update started” only when the worker actually runs.

@@ -67,11 +67,11 @@ static void refresh(lv_timer_t *timer)
         /* Keep the requested position until live status confirms or fails. */
         if(light.pending){value=light.target;on=value>0;}
         if(s_switch){if(on)lv_obj_add_state(s_switch,LV_STATE_CHECKED);else lv_obj_remove_state(s_switch,LV_STATE_CHECKED);}
-        if(s_slider&&!lv_obj_has_state(s_slider,LV_STATE_PRESSED))lv_slider_set_value(s_slider,value,LV_ANIM_OFF);
-        if(s_value&&(!s_slider||!lv_obj_has_state(s_slider,LV_STATE_PRESSED))){char text[48];if(on&&!value)snprintf(text,sizeof(text),"Brightness: <1%%");else snprintf(text,sizeof(text),"Brightness: %d%%",value);ui_value_set_text(s_value,text);}
+        if(s_slider && !s_dragging)lv_slider_set_value(s_slider,value,LV_ANIM_OFF);
+        if(s_value && !s_dragging){char text[48];if(on&&!value)snprintf(text,sizeof(text),"Brightness: <1%%");else snprintf(text,sizeof(text),"Brightness: %d%%",value);ui_value_set_text(s_value,text);}
     } else {
         if(s_switch)lv_obj_remove_state(s_switch,LV_STATE_CHECKED);
-        if(s_slider&&!lv_obj_has_state(s_slider,LV_STATE_PRESSED))lv_slider_set_value(s_slider,0,LV_ANIM_OFF);
+        if(s_slider)lv_slider_set_value(s_slider,0,LV_ANIM_OFF);
         ui_value_set_text(s_value,"Brightness: --");
     }
     if(s_status)ui_value_set_text(s_status,*reason?reason:light.error[0]?light.error:light.pwm?"Live case lighting":"On/off output - brightness requires PWM.");

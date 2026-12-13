@@ -72,7 +72,16 @@ void case_lighting_config(const cJSON *config,uint32_t generation)
     const cJSON *value=cJSON_GetObjectItemCaseSensitive(pin,"scale");
     if(is_pwm&&value&&!config_number(value,&scale))valid=false;
     portENTER_CRITICAL(&s_light_lock);
-    if(s_light.generation==generation){++s_revision;s_light.configured=valid;s_light.pwm=is_pwm;s_light.scale=scale;}
+    if (s_light.generation == generation) {
+        if (s_light.configured != valid ||
+            (valid && (s_light.pwm != is_pwm || s_light.scale != scale))) {
+            ++s_light.session;
+            ++s_revision;
+        }
+        s_light.configured = valid;
+        s_light.pwm = is_pwm;
+        s_light.scale = scale;
+    }
     portEXIT_CRITICAL(&s_light_lock);
 }
 void case_lighting_status_json(const char *json,size_t length,uint32_t generation)
@@ -97,6 +106,10 @@ void case_lighting_status_json(const char *json,size_t length,uint32_t generatio
         bool valid=cJSON_IsNumber(value)&&isfinite(value->valuedouble)&&value->valuedouble>=0&&value->valuedouble<=1;
         portENTER_CRITICAL(&s_light_lock);
         if(s_light.generation==generation&&(!s_light.discovered||s_light.available)){
+            if (s_light.known && !valid) {
+                ++s_light.session;
+                ++s_revision;
+            }
             s_light.known=valid;
             if(valid){
                 s_light.value=value->valuedouble;

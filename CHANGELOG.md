@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.4.0] - 2026-12-22
+
+- Improve printer switching, connection recovery, Files refresh errors and preview handling.
+- Refine print controls, fan and temperature readings, Drybox, Macros, Lighting and firmware update feedback.
+- Tighten certificate, camera address and backup validation. See the [release notes](docs/releases/v7.4.0.md).
+
 ## [7.3.237-dev] - 2026-12-20
 
 - Files now distinguishes offline Wi-Fi, an offline printer, missing host, failed requests, invalid lists, low memory and startup failures when showing cached rows.

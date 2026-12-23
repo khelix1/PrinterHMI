@@ -1,5 +1,37 @@
 # Changelog
 
+## [7.3.237-dev] - 2026-12-20
+
+- Files now distinguishes offline Wi-Fi, an offline printer, missing host, failed requests, invalid lists, low memory and startup failures when showing cached rows.
+
+## [7.3.236-dev] - 2026-12-20
+
+- Files stops retrying when Moonraker denies access. If a previous list is visible, it stays in place with an access-denied notice until the next refresh.
+
+## [7.3.235-dev] - 2026-12-20
+
+- Bed and nozzle popups now round current and target temperatures consistently. A reading of 60.5 °C displays as 61 °C on both cards.
+
+## [7.3.234-dev] - 2026-12-17
+
+- Bed and nozzle temperature popups now agree on the rounded target, highlighted preset and custom entry. Only zero highlights Off.
+
+## [7.3.233-dev] - 2026-12-13
+
+- The part cooling fan popup shows `<1 %` for positive readings below 0.5%. Off is highlighted only at zero, and other highlights match the displayed percentage.
+
+## [7.3.232-dev] - 2026-12-13
+
+- The Drybox page and status snapshot now show `<1 %` for positive fan speeds below 0.5%, `1 %` at 0.5%, and `0 %` at zero. Missing or invalid readings show `-- %`.
+
+## [7.3.231-dev] - 2026-12-13
+
+- The Printer page shows a placeholder for missing or invalid part fan readings in Studio Dark and Operator. Positive speeds below 0.5% read `<1%` instead of zero. The fan label returns to its normal color when the fan becomes available again.
+
+## [7.3.230-dev] - 2026-12-13
+
+- Devices now shows `<1%` for positive fan speeds below 0.5% and `1%` at 0.5%. A stopped fan still reads `0%`. This applies to part, drybox and generic fans, including readings with RPM.
+
 ## [7.3.229-dev] - 2026-12-12
 
 - Devices now shows `<1%` for positive output levels that would round to zero. A case light at 0.4% reads `<1%`, at 0.5% it reads `1%`, and a reported zero reads `0%`, matching Lighting.

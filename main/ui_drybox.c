@@ -1,5 +1,6 @@
 #include "ui_drybox.h"
 #include "drybox_commands.h"
+#include "device_percentage.h"
 #include "macro_controller.h"
 
 #include <string.h>
@@ -54,12 +55,16 @@ void ui_drybox_show_status(const char *tablet_ip)
     snapshot_reading(humidity, sizeof(humidity), ready && caps->has_drybox_environment_sensor,
                      state.humidity, 0, 100, 1);
     bool target_valid = snapshot_reading(target, sizeof(target), heater, state.heater_target, 0, INT32_MAX, 1);
-    snapshot_reading(fan, sizeof(fan), ready && caps->has_drybox_fan, state.drybox_fan_speed, 0, 100, 0);
+    if (ready && caps->has_drybox_fan && isfinite(state.drybox_fan_speed) &&
+        state.drybox_fan_speed >= 0 && state.drybox_fan_speed <= 100)
+        device_format_percentage_suffix(fan, sizeof(fan), state.drybox_fan_speed, " %");
+    else
+        snprintf(fan, sizeof(fan), "-- %%");
 
     char body[384];
     snprintf(body, sizeof(body),
              "Air temp: %s C\nCenter temp: %s C\nHumidity: %s %%RH\n"
-             "Target temp: %s C\nFan: %s %%\nHeater: %s\n"
+             "Target temp: %s C\nFan: %s\nHeater: %s\n"
              "Moonraker: %s\nKlipper: %s\nTablet IP: %s",
              air, center, humidity, target, fan,
              heater && state.heater_on ? "On" : target_valid ? "Off" : "--",

@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "device_catalog_controller.h"
+#include "device_percentage.h"
 #include "moonraker.h"
 #include "ui_theme.h"
 #include "moonraker_config_controller.h"
@@ -80,13 +81,12 @@ static bool format_known_live_value(
         return true;
     }
 
-    if (strcmp(device->object_name, "fan") == 0) {
-        if (!percentage_available(state->part_fan_speed)) return false;
-        lv_snprintf(
-            output,
-            output_size,
-            "%.0f%%",
-                state->part_fan_speed);
+    const bool part_fan = strcmp(device->object_name, "fan") == 0;
+    if (part_fan || strcmp(device->object_name, "fan_generic drybox_fan") == 0) {
+        const double speed = part_fan
+            ? state->part_fan_speed : state->drybox_fan_speed;
+        if (!percentage_available(speed)) return false;
+        device_format_percentage(output, output_size, speed);
         return true;
     }
 
@@ -125,18 +125,6 @@ static bool format_known_live_value(
             "%s  TARGET %.0f C",
             state->heater_on ? "ON" : "OFF",
             state->heater_target);
-        return true;
-    }
-
-    if (strcmp(
-            device->object_name,
-             "fan_generic drybox_fan") == 0) {
-        if (!percentage_available(state->drybox_fan_speed)) return false;
-        lv_snprintf(
-            output,
-            output_size,
-            "%.0f%%",
-                state->drybox_fan_speed);
         return true;
     }
 

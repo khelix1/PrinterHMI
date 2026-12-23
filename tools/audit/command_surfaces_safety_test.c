@@ -54,9 +54,19 @@ static void check_status_snapshot(void)
  assert(strstr(snapshot_body,"Humidity: --") && strstr(snapshot_body,"Fan: --"));
  assert(strstr(snapshot_body,"Target temp: 0.0 C") && strstr(snapshot_body,"Heater: Off"));
  assert(strstr(snapshot_body,"Klipper: Ready") && strstr(snapshot_body,"Tablet IP: 192.0.2.7"));
+ const double speeds[]={0,0.4,0.499999999,0.5,100};
+ const char *expected[]={"Fan: 0 %","Fan: <1 %","Fan: <1 %","Fan: 1 %","Fan: 100 %"};
+ for(size_t i=0;i<sizeof(speeds)/sizeof(speeds[0]);i++){
+  live.drybox_fan_speed=speeds[i];ui_drybox_show_status("--");
+  assert(strstr(snapshot_body,expected[i]));
+ }
+ live.capabilities.has_drybox_fan=false;ui_drybox_show_status("--");
+ assert(strstr(snapshot_body,"Fan: -- %"));
+ live.capabilities.has_drybox_fan=true;
  live.capabilities.has_drybox_heater=false;live.heater_on=true;
  ui_drybox_show_status("--");assert(strstr(snapshot_body,"Heater: --"));
  live.live_data_ok=false;ui_drybox_show_status("--");
+ assert(strstr(snapshot_body,"Fan: -- %"));
  assert(strstr(snapshot_body,"Center temp: --") && strstr(snapshot_body,"Moonraker: Connected"));
  assert(strstr(snapshot_body,"Klipper: Unavailable") && strstr(snapshot_body,"Tablet IP: --"));
  live.moonraker_ok=false;ui_drybox_show_status("--");assert(strstr(snapshot_body,"Moonraker: Offline"));

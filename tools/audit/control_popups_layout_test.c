@@ -58,8 +58,37 @@ static void check_control_readings(void)
   assert(!strcmp(card_reading(0),"-- %"));
   for(unsigned j=0;j<5;++j)assert(!lv_obj_has_state(lv_obj_get_child(presets(),j),LV_STATE_CHECKED));
  }
- ui_printer_popups_show_part_fan(send,0);
- assert(!strcmp(card_reading(0),"0 %") && lv_obj_has_state(lv_obj_get_child(presets(),0),LV_STATE_CHECKED));
+ const struct { double speed; const char *text; int preset; } fan[]={
+  {0,"0 %",0},{0.4,"<1 %",-1},{0.5,"1 %",-1},
+  {24.49,"24 %",-1},{24.5,"25 %",1},{25.5,"26 %",-1},
+  {50.2,"50 %",2},{74.9,"75 %",3},{99.5,"100 %",4}
+ };
+ for(unsigned i=0;i<sizeof(fan)/sizeof(fan[0]);++i){
+  ui_printer_popups_show_part_fan(send,fan[i].speed);
+  assert(!strcmp(card_reading(0),fan[i].text));
+  for(int j=0;j<5;++j)
+   assert(lv_obj_has_state(lv_obj_get_child(presets(),j),LV_STATE_CHECKED)==(j==fan[i].preset));
+ }
+ const struct { double target; const char *text; int preset; const char *edit; } bed[]={
+  {0,"Off",5,""},{0.4,"<1 C",-1,""},{0.5,"1 C",-1,"1"},
+  {59.49,"59 C",-1,"59"},{59.5,"60 C",1,"60"},{60.5,"61 C",-1,"61"},
+  {NAN,"-- C",-1,""}
+ };
+ for(unsigned i=0;i<sizeof(bed)/sizeof(bed[0]);++i){
+  ui_printer_popups_show_bed(send,59,bed[i].target);
+  assert(!strcmp(card_reading(1),bed[i].text));
+  for(int j=0;j<6;++j)
+   assert(lv_obj_has_state(lv_obj_get_child(presets(),j),LV_STATE_CHECKED)==(j==bed[i].preset));
+  open_custom();assert(!strcmp(lv_textarea_get_text(s_custom_temp_textarea),bed[i].edit));
+ }
+ ui_printer_popups_show_bed(send,60.5,60.5);
+ assert(!strcmp(card_reading(0),"61 C") && !strcmp(card_reading(1),"61 C"));
+ ui_printer_popups_show_nozzle(send,200.5,200.5);
+ assert(!strcmp(card_reading(0),"201 C") && !strcmp(card_reading(1),"201 C"));
+ ui_printer_popups_show_bed(send,0.4,0.4);
+ assert(!strcmp(card_reading(0),"<1 C") && !strcmp(card_reading(1),"<1 C"));
+ ui_printer_popups_show_nozzle(send,0,0);
+ assert(!strcmp(card_reading(0),"0 C") && !strcmp(card_reading(1),"Off"));
  linked=false;ui_printer_popups_show_bed(send,60,60);
  assert(!strcmp(card_reading(0),"-- C") && !strcmp(card_reading(1),"-- C"));
  open_custom();assert(!lv_textarea_get_text(s_custom_temp_textarea)[0]);linked=true;

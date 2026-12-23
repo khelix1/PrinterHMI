@@ -299,6 +299,11 @@ static int compare_index_entry(const void *left, const void *right)
     return a->size < b->size ? -1 : a->size > b->size;
 }
 
+static bool files_access_denied(int http_code)
+{
+    return http_code == 401 || http_code == 403;
+}
+
 static void files_load_worker(void *argument)
 {
     files_load_job_t *job = argument;
@@ -315,6 +320,7 @@ static void files_load_worker(void *argument)
             job->fetched = moonraker_fetch_file_list(
                 job->host, job->port, job->api_key, body,
                 FILES_PAGE_LIST_CAPACITY, &job->http_code, &job->error);
+            if (files_access_denied(job->http_code)) break;
             if (!job->fetched && attempt < 2) vTaskDelay(pdMS_TO_TICKS(180));
         }
         if (job->fetched && job->generation == moonraker_config_generation() &&
@@ -367,10 +373,10 @@ static bool current_index_visible(void)
         s_files_generation == moonraker_config_generation();
 }
 
-static void files_load_status(const char *message, bool loading)
+static void files_load_status(const char *message, const char *cached_notice)
 {
     if (current_index_visible()) {
-        ui_files_set_refresh_notice(loading ? "Refreshing" : "Refresh failed - showing last list");
+        ui_files_set_refresh_notice(cached_notice);
     } else {
         ui_files_set_status(message);
     }
@@ -409,22 +415,25 @@ static void files_page_closed(void)
 static void files_load_publish(files_load_job_t *job)
 {
     if (job->out_of_memory) {
-        files_load_status("Not enough memory to load files. Tap Refresh to try again.", false);
+        files_load_status("Not enough memory to load files. Tap Refresh to try again.",
+                          "Low memory - showing last list");
         return;
     }
     if (!job->fetched) {
-        const char *message;
-        if (job->http_code == 401 || job->http_code == 403)
-            message = "Access denied. Check the printer profile credentials, then tap Refresh.";
-        else if (job->http_code <= 0)
-            message = "The file list request did not complete. Check the printer connection, then tap Refresh.";
-        else
-            message = "The printer did not provide a file list. Tap Refresh to try again.";
-        files_load_status(message, false);
+        if (files_access_denied(job->http_code)) {
+            files_load_status("Access denied. Check the printer profile credentials, then tap Refresh.",
+                              "Access denied - showing last list");
+        } else {
+            files_load_status(job->http_code <= 0
+                ? "The file list request did not complete. Check the printer connection, then tap Refresh."
+                : "The printer did not provide a file list. Tap Refresh to try again.",
+                "Request failed - showing last list");
+        }
         return;
     }
     if (!job->entries || job->entry_count < 0) {
-        files_load_status("Invalid file list received. Refresh to retry.", false);
+        files_load_status("Invalid file list received. Refresh to retry.",
+                          "Invalid list - showing last list");
         return;
     }
     ui_files_set_refresh_notice("");
@@ -476,7 +485,8 @@ static void files_load_poll(lv_timer_t *timer)
             job->request != s_load_request || job->page != ui_files_get_popup() || !job->page) files_load_free(job);
         else if (!files_load_launch(job)) {
             files_load_free(job);
-            files_load_status("Could not start loading files. Tap Refresh to try again.", false);
+            files_load_status("Could not start loading files. Tap Refresh to try again.",
+                              "Could not start - showing last list");
         }
     }
     if (!s_load_busy && !s_pending_load) {
@@ -508,15 +518,18 @@ void files_page_controller_reload(
     files_load_free(s_pending_load);
     s_pending_load = NULL;
     if (!wifi_connected) {
-        files_load_status("Wi-Fi offline. Connect the tablet to Wi-Fi, then tap Refresh.", false);
+        files_load_status("Wi-Fi offline. Connect the tablet to Wi-Fi, then tap Refresh.",
+                          "Wi-Fi offline - showing last list");
         return;
     }
     if (!moonraker_connected) {
-        files_load_status("Printer offline. Check the active printer, then tap Refresh.", false);
+        files_load_status("Printer offline. Check the active printer, then tap Refresh.",
+                          "Printer offline - showing last list");
         return;
     }
     if (!host || !host[0]) {
-        files_load_status("Printer host is not configured. Set the address in Printers, then tap Refresh.", false);
+        files_load_status("Printer host is not configured. Set the address in Printers, then tap Refresh.",
+                          "No printer host - showing last list");
         return;
     }
     ui_files_set_browser_callbacks(files_page_controller_set_search,
@@ -525,7 +538,8 @@ void files_page_controller_reload(
     files_load_job_t *job = heap_caps_calloc(1, sizeof(*job),
                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!job) {
-        files_load_status("Not enough memory to load files. Tap Refresh to try again.", false);
+        files_load_status("Not enough memory to load files. Tap Refresh to try again.",
+                          "Low memory - showing last list");
         return;
     }
     snprintf(job->host, sizeof(job->host), "%s", host);
@@ -535,11 +549,12 @@ void files_page_controller_reload(
     job->request = s_load_request;
     job->page = page;
     job->sd_available = sd_available;
-    files_load_status("Loading files...", true);
+    files_load_status("Loading files...", "Refreshing");
     if (s_load_busy) s_pending_load = job;
     else if (!files_load_launch(job)) {
         files_load_free(job);
-        files_load_status("Could not start loading files. Tap Refresh to try again.", false);
+        files_load_status("Could not start loading files. Tap Refresh to try again.",
+                          "Could not start - showing last list");
     }
 }
 

@@ -1,4 +1,5 @@
 #include "device_catalog_controller.h"
+#include "device_percentage.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -374,11 +375,7 @@ static double status_percent(double value)
 static void format_output_value(char *output, size_t size, double value)
 {
     if (value >= 0.0 && value <= 1.01) {
-        long percent = lround(value * 100.0);
-        if (value > 0 && percent == 0)
-            snprintf(output, size, "<1%%");
-        else
-            snprintf(output, size, "%ld%%", percent);
+        device_format_percentage(output, size, value * 100.0);
     } else {
         snprintf(output, size, "%.2f", value);
     }
@@ -463,22 +460,10 @@ static bool format_generic_status_value(
         return true;
     }
 
-    if (has_speed && has_rpm) {
-        snprintf(
-            output,
-            output_size,
-            "%.0f%%  %.0f RPM",
-            status_percent(speed),
-            rpm);
-        return true;
-    }
-
     if (has_speed) {
-        snprintf(
-            output,
-            output_size,
-            "%.0f%%",
-            status_percent(speed));
+        int used = device_format_percentage(output, output_size, status_percent(speed));
+        if (has_rpm && used >= 0 && (size_t)used < output_size)
+            snprintf(output + used, output_size - (size_t)used, "  %.0f RPM", rpm);
         return true;
     }
 

@@ -1,5 +1,6 @@
 #include "ui_drybox_page.h"
 #include "drybox_commands.h"
+#include "device_percentage.h"
 #include "ui_text.h"
 #include "ui_value_update.h"
 #include "ui_page_layout_profile.h"
@@ -1127,11 +1128,8 @@ void ui_drybox_page_refresh(
 
     bool fan_valid = isfinite(state->fan_speed) && state->fan_speed >= 0 && state->fan_speed <= 100;
     if (page->fan_label) {
-        snprintf(
-            buffer,
-            sizeof(buffer),
-            "%.0f %%",
-            state->fan_speed);
+        if (fan_valid)
+            device_format_percentage_suffix(buffer, sizeof(buffer), state->fan_speed, " %");
 
         ui_value_set_text(
             page->fan_label,

@@ -58,6 +58,22 @@ static void check_catalog_readings(void)
   }
  }
 }
+static void check_fan_updates(void)
+{
+ cJSON *catalog=parse("[\"fan_generic exhaust\"]");
+ device_catalog_controller_update_from_objects(catalog);cJSON_Delete(catalog);
+ const double speeds[]={0.004,0.004,0.005,0,1};
+ const char *expected[]={"<1%","<1%  120 RPM","1%","0%","100%"};
+ for(size_t i=0;i<sizeof(speeds)/sizeof(speeds[0]);i++){
+  cJSON *status=cJSON_CreateObject();
+  cJSON *fan=cJSON_AddObjectToObject(status,"fan_generic exhaust");
+  cJSON_AddNumberToObject(fan,"speed",speeds[i]);
+  if(i==1)cJSON_AddNumberToObject(fan,"rpm",120);
+  assert(device_catalog_controller_merge_status(status));cJSON_Delete(status);
+  device_descriptor_t item;assert(device_catalog_controller_get(0,&item));
+  assert(item.live_value_valid && !strcmp(item.live_value,expected[i]));
+ }
+}
 static void check_output_updates(void)
 {
  const char *names[]={"output_pin case_led","output_pin aux","pwm_tool spindle","servo arm"};
@@ -82,6 +98,7 @@ static cJSON *response(double id){cJSON *r=cJSON_CreateObject();assert(r);cJSON 
 int main(void){
  assert(device_catalog_controller_init()&&motion_diagnostics_controller_init());
  check_catalog_readings();
+ check_fan_updates();
  check_output_updates();
  replacement=parse("[\"temperature_sensor chamber\"]");device_catalog_controller_update_from_objects(replacement);
  cJSON *status=parse("{\"temperature_sensor chamber\":{\"temperature\":42.5}}");

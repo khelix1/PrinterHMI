@@ -1,3 +1,4 @@
+#include "device_percentage.h"
 #include "ui_text_fit.h"
 #include "ui_studio_layout.h"
 #include "ui_value_update.h"
@@ -78,8 +79,7 @@ static lv_color_t progress_value_color(double progress)
 
 static lv_color_t fan_value_color(double fan)
 {
-    if (fan < 0.0) return UI_TEXT_DIM;
-    if (fan <= 0.5) return UI_TEXT_DIM;
+    if (fan <= 0.0) return UI_TEXT_DIM;
     if (fan >= 99.5) return UI_OK_BRIGHT;
     return UI_ACCENT_BRIGHT;
 }
@@ -359,6 +359,21 @@ void ui_printer_info_cards_refresh(lv_obj_t *printer_panel,
         printer_eta_text = NULL;
     }
 
+    if (cards->part_fan) {
+        char text[24];
+        const char *suffix = cards->studio ? "%" : " %";
+        const bool valid = isfinite(printer_part_fan_speed) &&
+            printer_part_fan_speed >= 0 && printer_part_fan_speed <= 100;
+        if (valid)
+            device_format_percentage_suffix(text, sizeof(text), printer_part_fan_speed, suffix);
+        else
+            snprintf(text, sizeof(text), "--%s", suffix);
+        ui_value_set_text(cards->part_fan, text);
+        lv_color_t color = !valid ? UI_TEXT_DIM :
+            (cards->studio ? UI_TEXT : fan_value_color(printer_part_fan_speed));
+        ui_value_set_color(cards->part_fan, color, 0);
+    }
+
     int percent = printer_controller_progress_percent(printer_progress);
     ui_value_set_bar(cards->progress_bar, percent < 0 ? 0 : percent);
     char pair[20];
@@ -375,7 +390,6 @@ void ui_printer_info_cards_refresh(lv_obj_t *printer_panel,
         ui_value_set_color(cards->nozzle, ui_temperature_current_valid(printer_nozzle_temp) ? UI_TEXT : UI_TEXT_DIM, 0);
         ui_value_set_color(cards->bed, ui_temperature_current_valid(printer_bed_temp) ? UI_TEXT : UI_TEXT_DIM, 0);
         char t[64];
-        snprintf(t,sizeof(t),moonraker_ok ? "%.0f%%" : "--%%",printer_part_fan_speed);ui_value_set_text(cards->part_fan,t);
         if (percent >= 0) snprintf(t, sizeof(t), "%d%%", percent);
         else snprintf(t, sizeof(t), "--%%");
         ui_value_set_text(cards->progress,t);
@@ -398,14 +412,6 @@ void ui_printer_info_cards_refresh(lv_obj_t *printer_panel,
         ui_value_set_color(cards->nozzle, temp_value_color(printer_nozzle_temp, printer_nozzle_target), 0);
     if (cards->bed)
         ui_value_set_color(cards->bed, temp_value_color(printer_bed_temp, printer_bed_target), 0);
-
-    if (cards->part_fan) {
-        char pfbuf[24];
-        if (printer_part_fan_speed >= 0.0) snprintf(pfbuf, sizeof(pfbuf), "%.0f %%", printer_part_fan_speed);
-        else snprintf(pfbuf, sizeof(pfbuf), "-- %%");
-        ui_value_set_text(cards->part_fan, pfbuf);
-        ui_value_set_color(cards->part_fan, fan_value_color(printer_part_fan_speed), 0);
-    }
 
     if (cards->eta) {
         if (printer_eta_text && printer_eta_text[0]) {

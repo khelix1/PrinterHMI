@@ -59,6 +59,29 @@ int main(void)
     assert(!strstr(lv_label_get_text(cards.progress),"73"));
     assert(strstr(lv_label_get_text(cards.eta),"OFFLINE"));
 
+    cards.nozzle_setpoint=lv_label_create(parent);
+    cards.bed_setpoint=lv_label_create(parent);
+    const double fan[]={-1,NAN,INFINITY,101,0,0.4,0.5,100};
+    const char *expected[]={"--","--","--","--","0","<1","1","100"};
+    for(int studio=0;studio<2;studio++){
+        cards.studio=studio;
+        const char *unknown=studio?"--%":"-- %";
+        for(size_t i=0;i<sizeof(fan)/sizeof(fan[0]);i++){
+            ui_printer_info_cards_refresh_live(parent,&cards,.72,205,205,60,60,fan[i],9000,NULL,true,NULL);
+            char value[16];snprintf(value,sizeof(value),"%s%s",expected[i],studio?"%":" %");
+            assert(!strcmp(lv_label_get_text(cards.part_fan),value));
+        }
+        ui_printer_info_cards_refresh_live(parent,&cards,.72,205,205,60,60,75,9000,NULL,false,NULL);
+        assert(!strcmp(lv_label_get_text(cards.part_fan),unknown));
+        moonraker_capabilities_t caps={.discovered=true,.has_heated_bed=true};
+        ui_printer_info_cards_refresh_live(parent,&cards,.72,205,205,60,60,75,9000,NULL,true,&caps);
+        assert(!strcmp(lv_label_get_text(cards.part_fan),"N/A"));
+        caps.has_part_fan=true;
+        ui_printer_info_cards_refresh_live(parent,&cards,.72,205,205,60,60,75,9000,NULL,true,&caps);
+        assert(!strcmp(lv_label_get_text(cards.part_fan),studio?"75%":"75 %"));
+        assert(lv_color_eq(lv_obj_get_style_text_color(cards.part_fan,0),studio?UI_TEXT:UI_ACCENT_BRIGHT));
+    }
+
     lv_obj_t *batched=lv_chart_create(parent),*reference=lv_chart_create(parent);
     lv_chart_set_point_count(batched,300);lv_chart_set_point_count(reference,300);
     lv_chart_set_update_mode(batched,LV_CHART_UPDATE_MODE_SHIFT);

@@ -33,7 +33,7 @@ typedef struct {
     float humidity;
     float heater_target;
     bool heater_on;
-    float fan_speed;
+    double fan_speed;
     ui_drybox_program_t active_program;
 } ui_drybox_page_state_t;
 

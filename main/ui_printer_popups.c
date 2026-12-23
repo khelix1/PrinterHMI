@@ -1,4 +1,5 @@
 #include "ui_printer_popups.h"
+#include "device_percentage.h"
 #include "ui_widgets.h"
 #include "ui_button.h"
 #include "ui_printer_toolhead.h"
@@ -1353,14 +1354,20 @@ static void show_control_popup(const char *title, double current_value,
     bool fan_valid = isfinite(current_value) && current_value >= 0 && current_value <= 100;
     bool current_valid = live_readings && (show_target ? ui_temperature_current_valid(current_value) : fan_valid);
     bool target_valid = live_readings && (show_target ? ui_temperature_target_valid(target_value) : fan_valid);
-    s_custom_temp_initial = target_valid && target_value > 0 && target_value <= custom_max
-        ? (int)(target_value + 0.5) : 0;
+    const double setting = show_target ? target_value : current_value;
+    const int rounded = target_valid ? (int)round(setting) : 0;
+    s_custom_temp_initial = show_target && target_valid && target_value <= custom_max ? rounded : 0;
     lv_obj_add_event_cb(popup, control_popup_deleted_cb, LV_EVENT_DELETE, NULL);
     lv_obj_t *body = control_layout(popup, title);
     char current_text[32], target_text[32];
-    if (current_valid) snprintf(current_text, sizeof(current_text), "%.0f %s", current_value, unit);
+    if (current_valid && !show_target)
+        device_format_percentage_suffix(current_text, sizeof(current_text), current_value, " %");
+    else if (current_valid && current_value > 0 && current_value < 0.5)
+        snprintf(current_text, sizeof(current_text), "<1 %s", unit);
+    else if (current_valid) snprintf(current_text, sizeof(current_text), "%d %s", (int)round(current_value), unit);
     else snprintf(current_text, sizeof(current_text), "-- %s", unit);
-    if (target_valid && target_value > 0.0) snprintf(target_text, sizeof(target_text), "%.0f %s", target_value, unit);
+    if (target_valid && rounded > 0) snprintf(target_text, sizeof(target_text), "%d %s", rounded, unit);
+    else if (target_valid && setting > 0) snprintf(target_text, sizeof(target_text), "<1 %s", unit);
     else if (target_valid) snprintf(target_text, sizeof(target_text), "Off");
     else snprintf(target_text, sizeof(target_text), "-- %s", unit);
     lv_obj_t *cards = control_grid(body, show_target ? 2 : 1);
@@ -1380,10 +1387,10 @@ static void show_control_popup(const char *title, double current_value,
     lv_obj_set_width(hint, LV_PCT(100));
     lv_obj_t *presets = control_grid(body, 3);
     for (int i = 0; i < count; ++i) {
-        double difference = target_value - preset_values[i];
-        if (difference < 0.0) difference = -difference;
+        /* Only an exact zero is Off, even when the display reads <1. */
+        bool selected = preset_values[i] == 0 ? setting == 0 : rounded == preset_values[i];
         control_popup_button(presets, labels[i], cmds[i], preset_values[i] == 0,
-            target_valid && difference < 0.6);
+            target_valid && selected);
     }
     lv_obj_t *footer = control_footer(popup);
     ui_popup_add_action_at(footer, UI_POPUP_ACTION_CANCEL, LV_SYMBOL_LEFT " Back",

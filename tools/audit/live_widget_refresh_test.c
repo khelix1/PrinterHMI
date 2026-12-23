@@ -56,7 +56,11 @@ int main(void){
    same(s_program_status_label,"PLA active");assert(lv_bar_get_value(s_humidity_bar)==22);
    assert(lv_bar_get_value(s_heater_activity_bar)==100);assert(!lv_obj_has_state(s_program_buttons[DRYBOX_PROGRAM_PLA],LV_STATE_DISABLED));
    lv_refr_now(d);invalidations=0;for(int i=0;i<100;i++)ui_drybox_page_refresh(&p,&s);assert(!invalidations);
+   s.fan_speed=0.4;ui_drybox_page_refresh(&p,&s);same(p.fan_label,"<1 %");color(p.fan_label,UI_ACCENT_INFO);
+   s.fan_speed=0.499999999;ui_drybox_page_refresh(&p,&s);same(p.fan_label,"<1 %");
+   s.fan_speed=0.5;ui_drybox_page_refresh(&p,&s);same(p.fan_label,"1 %");
    s.banner_text="DISCONNECTED";ui_drybox_page_refresh(&p,&s);same(p.humidity_label,"--.-");color(p.humidity_label,UI_TEXT_DIM);
+   same(p.fan_label,"-- %");color(p.fan_label,UI_TEXT_DIM);
    assert(lv_obj_has_state(s_program_buttons[DRYBOX_PROGRAM_PLA],LV_STATE_DISABLED));assert(!lv_bar_get_value(s_humidity_bar));
    lv_refr_now(d);invalidations=0;for(int i=0;i<100;i++)ui_drybox_page_refresh(&p,&s);assert(!invalidations);
    const char *unavailable[]={"DRYBOX UNAVAILABLE","DRYBOX CHECKING","DRYBOX WAITING FOR KLIPPER","DRYBOX PRINTER FAULT"};
@@ -87,6 +91,14 @@ int main(void){
    strcpy(devices[2].object_name,"fan");snapshot.part_fan_speed=1;expects=true;
    snapshot.bed_temp=-999;snapshot.bed_target=0;
    ui_devices_live_values_update();same(labels[0],"-- / 0.0 C");same(labels[2],"1%");
+   strcpy(devices[1].object_name,"fan_generic drybox_fan");
+   const double speeds[]={0.4,0.5,0,100};
+   const char *expected[]={"<1%","1%","0%","100%"};
+   for(size_t i=0;i<sizeof(speeds)/sizeof(speeds[0]);i++){
+    snapshot.part_fan_speed=speeds[i];snapshot.drybox_fan_speed=speeds[3-i];
+    ui_devices_live_values_update();same(labels[2],expected[i]);same(labels[1],expected[3-i]);
+   }
+   strcpy(devices[1].object_name,"generic");
    snapshot.bed_target=NAN;snapshot.part_fan_speed=-1;
    ui_devices_live_values_update();same(labels[0],"Waiting for data");same(labels[2],"Waiting for data");
    snapshot.bed_temp=-4;snapshot.bed_target=-1;

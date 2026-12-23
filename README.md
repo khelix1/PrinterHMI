@@ -29,6 +29,27 @@ Files now explains why a refresh failed while keeping the last list visible.
 See [v7.3.237-dev notes](docs/releases/v7.3.237-dev.md) and the
 [project audit](docs/PROJECT_AUDIT_2026_10_30.md).
 
+## Support PrinterHMI
+
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-PrinterHMI-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/khelix1)
+
+PrinterHMI is an independent open-source project
+built through human-directed, AI-assisted engineering.
+
+Your sponsorship helps support:
+
+- Continued firmware development and maintenance.
+- Engineering tests and physical hardware verification.
+- Local AI development tools and computing upgrades.
+- Research into AI-assisted 3D printing diagnostics.
+- Open-source documentation and knowledge sharing.
+
+Both monthly and one-time sponsorships are available.
+
+[**Become a Sponsor**](https://github.com/sponsors/khelix1)
+
+Thank you for supporting independent open-source development!
+
 ## Status
 
 - Firmware version: `7.3.237-dev`

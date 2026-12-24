@@ -26,6 +26,10 @@ the last list visible.
 See [v7.4.0 notes](docs/releases/v7.4.0.md) and the
 [project audit](docs/PROJECT_AUDIT_2026_10_30.md).
 
+## Engineering Showcase
+
+[Visit the PrinterHMI Engineering Showcase](https://printerhmi-engineering-showcase.spicyflask64.chatgpt.site) — real hardware demonstrations, engineering test results, hardware compatibility and our development roadmap.
+
 ## ❤️ Support PrinterHMI
 
 PrinterHMI is an independently developed open-source project.

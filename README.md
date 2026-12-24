@@ -26,26 +26,19 @@ the last list visible.
 See [v7.4.0 notes](docs/releases/v7.4.0.md) and the
 [project audit](docs/PROJECT_AUDIT_2026_10_30.md).
 
-## Support PrinterHMI
+## ❤️ Support PrinterHMI
 
-[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-PrinterHMI-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/khelix1)
+PrinterHMI is an independently developed open-source project.
 
-PrinterHMI is an independent open-source project
-built through human-directed, AI-assisted engineering.
+Your support helps fund AI computing hardware, firmware
+development, engineering research, automated testing,
+and physical hardware validation.
 
-Your sponsorship helps support:
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub-Sponsor-ea4aaa?logo=github)](https://github.com/sponsors/khelix1)
+[![GoFundMe](https://img.shields.io/badge/GoFundMe-Donate-00b964)](https://www.gofundme.com/f/fund-ai-hardware-for-printerhmi-and-opensource-development)
 
-- Continued firmware development and maintenance.
-- Engineering tests and physical hardware verification.
-- Local AI development tools and computing upgrades.
-- Research into AI-assisted 3D printing diagnostics.
-- Open-source documentation and knowledge sharing.
-
-Both monthly and one-time sponsorships are available.
-
-[**Become a Sponsor**](https://github.com/sponsors/khelix1)
-
-Thank you for supporting independent open-source development!
+Financial contributions, code contributions, bug reports,
+and sharing the project are all greatly appreciated.
 
 ## Status
 

@@ -51,7 +51,30 @@ static uint16_t raster[1024*600];static int width=1024;
 static void flush(lv_display_t *d,const lv_area_t *a,uint8_t *p){uint16_t *v=(uint16_t*)p;for(int y=a->y1;y<=a->y2;y++)for(int x=a->x1;x<=a->x2;x++)raster[y*width+x]=*v++;lv_display_flush_ready(d);}
 static void snapshot(int theme,const char *name){const char *folder=getenv("SENSOR_STATUS_SCREENSHOTS");if(!folder)return;lv_refr_now(NULL);char path[512];snprintf(path,sizeof(path),"%s/%s-theme%d.ppm",folder,name,theme);FILE *f=fopen(path,"wb");assert(f);fprintf(f,"P6\n1024 600\n255\n");for(int i=0;i<1024*600;i++){uint16_t v=raster[i];unsigned char c[3]={(v>>11)*255/31,((v>>5)&63)*255/63,(v&31)*255/31};fwrite(c,1,3,f);}fclose(f);}
 static void unrelated_poll(lv_timer_t *timer){(void)timer;}
+static void external_toggle(void)
+{
+    reset();
+    open();
+    unsigned before = sends;
+    lv_obj_t *button = s_filament_toggle_buttons[0];
+    lv_obj_t *label = s_filament_toggle_labels[0];
+    assert(!strcmp(lv_label_get_text(label), "Disable"));
+    /* Another client changes the sensor before the next 500 ms refresh. */
+    sensors.sensors[0].enabled = false;
+    click(button);
+    assert(sends == before && !strcmp(lv_label_get_text(label), "Enable"));
+    sensors.sensors[0].enabled = true;
+    click(button);
+    assert(sends == before && !strcmp(lv_label_get_text(label), "Disable"));
+    click(button);
+    assert(sends == before + 1 && !strcmp(sent, "SET_FILAMENT_SENSOR SENSOR=sensor0 ENABLE=0"));
+    sensors.sensors[0].enabled = false;
+    click(button);
+    assert(sends == before + 1 && !strcmp(lv_label_get_text(label), "Enable"));
+    close_filament_list_cb(NULL);
+}
 static void safety(void){
+ external_toggle();
  reset();unsigned base=timers();open();assert(timers()==base+1);unsigned before=sends;
  lv_timer_t *other=lv_timer_create(unrelated_poll,60000,NULL);
  unsigned state_before=state_reads,sensors_before=sensor_reads;

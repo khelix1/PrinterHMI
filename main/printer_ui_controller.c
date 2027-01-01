@@ -107,6 +107,8 @@ static void dispatch_direct(size_t index, const moonraker_state_t *live,
         s_direct_requests[index].sent_at = lv_tick_get();
     }
     if (owner != moonraker_config_generation() || epoch != s_action_epoch) return;
+    if (accepted && owner == s_action_owner && s_action_buttons[index])
+        lv_obj_add_state(s_action_buttons[index], LV_STATE_DISABLED);
     ui_toast_show(accepted ? UI_STATUS_INFO : UI_STATUS_DANGER,
         index == ACTION_HOME ? "HOME" : "PAUSE",
         accepted ? (index == ACTION_HOME ? "Home sent. Wait for motion to finish." : "Pause sent. Waiting for printer status.") :
@@ -184,11 +186,16 @@ void printer_ui_controller_update_action_buttons(
     lv_obj_t *object_button,
     lv_obj_t *cancel_button,
     bool object_available,
-    const char *printer_state)
+    const char *page_state)
 {
-    moonraker_state_t live;moonraker_state_snapshot(&live);
-    if(printer_connection_reason(&live)[0] || s_action_owner != moonraker_config_generation())printer_state="offline";
-    else if(printer_state && (!strcmp(printer_state,"complete") || !strcmp(printer_state,"cancelled")))printer_state="ready";
+    moonraker_state_t live;
+    moonraker_state_snapshot(&live);
+    /* The page snapshot can predate a pause, resume or job completion. */
+    const char *printer_state = live.printer_state;
+    if (printer_connection_reason(&live)[0] || s_action_owner != moonraker_config_generation())
+        printer_state = "offline";
+    else if (!strcmp(printer_state, "complete") || !strcmp(printer_state, "cancelled"))
+        printer_state = "ready";
     printer_controller_update_action_buttons(
         home_button,
         pause_button,
@@ -202,7 +209,8 @@ void printer_ui_controller_update_action_buttons(
         lv_obj_add_state(pause_button, LV_STATE_DISABLED);
 
     if (object_button) {
-        bool enabled = object_available &&
+        /* Only trust the page's object list if it came from a live print. */
+        bool enabled = object_available && printer_controller_is_live_state(page_state) &&
             printer_controller_is_live_state(printer_state);
 
         if (enabled) {

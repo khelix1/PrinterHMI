@@ -57,7 +57,47 @@ static void telemetry(void){
  if(ui_theme_is_studio())assert(!strcmp(lv_label_get_text(s_studio_position),"X --    Y --    Z --"));
  close_page();
 }
+static void tuning_availability(void)
+{
+    reset();
+    accepted = false;
+    release(s_flow_factor_slider, 115);
+    live.live_data_ok = false;
+    ui_printer_live_status_refresh(page,speed,flow,layer,filament,24,2.5,90,100,1,12,false,NULL);
+    assert(!strcmp(lv_label_get_text(s_speed_factor_value), "--%"));
+    assert(!strcmp(lv_label_get_text(s_flow_factor_value), "--%"));
+    if (ui_theme_is_studio()) assert(lv_obj_has_state(s_studio_tune_button, LV_STATE_DISABLED));
+
+    live.live_data_ok = true;
+    live.speed_factor = 90;
+    ui_printer_live_status_refresh(page,speed,flow,layer,filament,24,2.5,90,100,1,12,true,NULL);
+    assert(!strcmp(lv_label_get_text(s_speed_factor_value), "90%"));
+    assert(!strcmp(lv_label_get_text(s_flow_factor_value), "115%"));
+    if (ui_theme_is_studio()) assert(!lv_obj_has_state(s_studio_tune_button, LV_STATE_DISABLED));
+    accepted = true;
+    release(s_flow_factor_slider, 115);
+    live.flow_factor = NAN;
+    live.speed_factor = 0;
+    refresh();
+    assert(!strcmp(lv_label_get_text(s_speed_factor_value), "--%"));
+    assert(!strcmp(lv_label_get_text(s_flow_factor_value), "115%"));
+    unsigned before = notes;
+    lv_tick_inc(5000);
+    refresh();
+    assert(!strcmp(lv_label_get_text(s_flow_factor_value), "--%"));
+    assert(notes == before + 1 && strstr(notice, "unconfirmed") && !strstr(notice, "restored"));
+    if (ui_theme_is_studio()) {
+        ++generation;
+        live.toolhead_position_valid = true;
+        live.toolhead_x = 42;
+        studio_motion_refresh();
+        assert(lv_obj_has_state(s_studio_tune_button, LV_STATE_DISABLED));
+        assert(!strcmp(lv_label_get_text(s_studio_position), "X --    Y --    Z --"));
+    }
+    close_page();
+}
 static void checks(void){
+ tuning_availability();
  telemetry();
  reset();unsigned before=sends,nt=notes;accepted=false;release(s_speed_factor_slider,120);assert(sends==before+1&&notes==nt+1&&strstr(notice,"Selected value kept"));refresh();assert(lv_slider_get_value(s_speed_factor_slider)==120&&s_pending_speed_factor==120&&!s_factor_accepted[0]);
  close_page();open_page();refresh();assert(lv_slider_get_value(s_speed_factor_slider)==120);accepted=true;release(s_speed_factor_slider,120);assert(sends==before+2&&s_factor_accepted[0]&&!strcmp(sent,"M220 S120"));release(s_speed_factor_slider,120);assert(sends==before+2);

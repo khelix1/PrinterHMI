@@ -98,7 +98,25 @@ for(int size=0;size<3;size++)for(int theme=0;theme<5;theme++)for(int density=0;d
  click(s_object_rows[2]);assert(s_selected_object_index==2);if(ui_theme_is_studio()){assert(lv_obj_get_style_radius(s_object_rows[2],0)==0);assert(lv_obj_get_style_border_side(s_object_rows[2],0)==LV_BORDER_SIDE_BOTTOM);}click(s_exclude_action_button);assert(s_object_confirm_popup);layout(s_object_confirm_popup);assert(!strcmp(lv_label_get_text(lv_obj_get_child(lv_obj_get_child(s_object_confirm_popup,1),1)),fixture.objects[2].name));if(!size&&density==1&&large)snapshot(theme,"object-confirm");click(lv_obj_get_child(lv_obj_get_child(s_object_confirm_popup,-1),0));assert(!s_object_confirm_popup&&sends==before&&s_object_list_popup);
  click(s_exclude_action_button);select_object_index(3);char command[128];snprintf(command,sizeof(command),"EXCLUDE_OBJECT NAME=%s",fixture.objects[2].name);moonraker_exclude_object_t swap=fixture.objects[2];fixture.objects[2]=fixture.objects[5];fixture.objects[5]=swap;confirm_cancel_object_cb(NULL);assert(sends==before+1&&!strcmp(sent,command));assert(!s_object_list_popup&&!s_exclude_snapshot&&!s_object_map&&!s_exclude_action_button);
  reset();ui_printer_popups_show_cancel_object(send);click(s_exclude_action_button);before=sends;generation++;confirm_cancel_object_cb(NULL);assert(sends==before&&s_object_list_popup);
- reset();ui_printer_popups_show_cancel_object(send);click(s_exclude_action_button);fixture.objects[1].excluded=true;confirm_cancel_object_cb(NULL);assert(sends==before);
+ reset();ui_printer_popups_show_cancel_object(send);click(s_exclude_action_button);
+ fixture.objects[1].excluded=true;
+ click(s_object_confirm_action);
+ assert(sends==before&&strstr(lv_label_get_text(s_object_status),"already canceled"));
+ assert(lv_obj_has_state(s_object_confirm_action,LV_STATE_DISABLED));
+ /* A later snapshot must not revive the invalid confirmation. */
+ fixture.objects[1].excluded=false;
+ state.live_data_ok=false;print_review_tick(s_print_review_timer);
+ state.live_data_ok=true;print_review_tick(s_print_review_timer);
+ assert(strstr(lv_label_get_text(s_object_status),"already canceled"));
+ assert(lv_obj_has_state(s_object_confirm_action,LV_STATE_DISABLED));
+ click(s_object_confirm_action);assert(sends==before);
+ click(lv_obj_get_child(lv_obj_get_child(s_object_confirm_popup,-1),0));
+ assert(!s_object_confirm_popup&&s_object_list_popup);
+ click(s_object_rows[2]);click(s_exclude_action_button);
+ assert(!lv_obj_has_state(s_object_confirm_action,LV_STATE_DISABLED));
+ click(s_object_confirm_action);
+ assert(sends==before+1&&!s_object_list_popup&&!s_print_review_timer);
+ before=sends;
  reset();ui_printer_popups_show_cancel_object(send);click(s_exclude_action_button);
  state.print_job_revision++;confirm_cancel_object_cb(NULL);
  assert(sends==before&&strstr(lv_label_get_text(s_object_status),"Print changed"));

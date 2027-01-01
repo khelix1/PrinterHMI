@@ -44,7 +44,48 @@ static void open(void){
 static void refresh(void){printer_ui_controller_update_action_buttons(actions.home,actions.pause,actions.resume,actions.object,actions.cancel,true,live.printer_state);}
 static void reset(void){close();generation++;accept=true;mode=0;memset(s_direct_requests,0,sizeof(s_direct_requests));live=(moonraker_state_t){.moonraker_ok=true,.live_data_ok=true};strcpy(live.printer_state,"standby");open();refresh();}
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*p){(void)a;(void)p;lv_display_flush_ready(d);}
+static void action_transitions(void)
+{
+    reset();
+    unsigned before = sends, opened = recoveries;
+    /* The page captured "printing" before the latest telemetry arrived. */
+    strcpy(live.printer_state, "paused");
+    printer_ui_controller_update_action_buttons(actions.home, actions.pause, actions.resume,
+        actions.object, actions.cancel, true, "printing");
+    assert(lv_obj_has_state(actions.pause, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(actions.resume, LV_STATE_DISABLED));
+    click(actions.resume);
+    assert(recoveries == opened + 1 && sends == before);
+
+    strcpy(live.printer_state, "printing");
+    printer_ui_controller_update_action_buttons(actions.home, actions.pause, actions.resume,
+        actions.object, actions.cancel, true, "paused");
+    assert(lv_obj_has_state(actions.resume, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(actions.pause, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(actions.object, LV_STATE_DISABLED));
+    printer_ui_controller_update_action_buttons(actions.home, actions.pause, actions.resume,
+        actions.object, actions.cancel, true, "standby");
+    assert(lv_obj_has_state(actions.object, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(actions.pause, LV_STATE_DISABLED));
+    refresh();
+    assert(!lv_obj_has_state(actions.object, LV_STATE_DISABLED));
+    click(actions.pause);
+    assert(sends == before + 1 && !strcmp(sent, "PAUSE"));
+    assert(lv_obj_has_state(actions.pause, LV_STATE_DISABLED));
+    strcpy(live.printer_state, "complete");
+    printer_ui_controller_update_action_buttons(actions.home, actions.pause, actions.resume,
+        actions.object, actions.cancel, true, "printing");
+    assert(!lv_obj_has_state(actions.home, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(actions.cancel, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(actions.object, LV_STATE_DISABLED));
+    click(actions.home);
+    assert(sends == before + 2 && lv_obj_has_state(actions.home, LV_STATE_DISABLED));
+    lv_tick_inc(5000);
+    refresh();
+    assert(!lv_obj_has_state(actions.home, LV_STATE_DISABLED));
+}
 static void checks(void){
+ action_transitions();
  reset();unsigned before=sends,nt=notes;
  accept=false;click(actions.home);assert(sends==before+1&&notes==nt+1&&strstr(notice,"Send failed"));refresh();assert(!lv_obj_has_state(actions.home,LV_STATE_DISABLED));
  accept=true;click(actions.home);assert(sends==before+2&&!strcmp(sent,"HOME_ALL"));click(actions.home);assert(sends==before+2);refresh();assert(lv_obj_has_state(actions.home,LV_STATE_DISABLED));

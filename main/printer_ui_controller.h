@@ -82,4 +82,4 @@ void printer_ui_controller_update_action_buttons(
     lv_obj_t *object_button,
     lv_obj_t *cancel_button,
     bool object_available,
-    const char *printer_state);
+    const char *page_state);

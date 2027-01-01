@@ -76,11 +76,16 @@ static void refresh(lv_timer_t *timer)
     }
     if(s_status)ui_value_set_text(s_status,*reason?reason:light.error[0]?light.error:light.pwm?"Live case lighting":"On/off output - brightness requires PWM.");
 }
-static void apply(int percent)
+static void apply(int percent, bool from_switch)
 {
     if(s_dispatching||!s_popup)return;
     case_lighting_snapshot_t light={0};if(*ready(&light)){refresh(NULL);return;}
-    if(fabs(light.value-percent/100.0)<=0.000001){refresh(NULL);return;}
+    /* A switch requests on/off, not a brightness override from a stale view. */
+    if(from_switch){
+        bool on=percent>0;
+        if(on==(light.value>0)){refresh(NULL);return;}
+        if(on&&light.pwm)percent=s_last_on;
+    }else if(fabs(light.value-percent/100.0)<=0.000001){refresh(NULL);return;}
     uint32_t epoch=s_epoch;
     s_dispatching=true;
     bool sent=moonraker_live_websocket_set_case_led(s_owner,percent);
@@ -92,9 +97,7 @@ static void apply(int percent)
 static void switch_cb(lv_event_t *event)
 {
     if(!s_switch||lv_event_get_target_obj(event)!=s_switch||lv_obj_has_state(s_switch,LV_STATE_DISABLED))return;
-    case_lighting_snapshot_t light={0};
-    if (*ready(&light)) { refresh(NULL); return; }
-    apply(lv_obj_has_state(s_switch,LV_STATE_CHECKED)?(light.pwm?s_last_on:100):0);
+    apply(lv_obj_has_state(s_switch,LV_STATE_CHECKED)?100:0,true);
 }
 static void slider_cb(lv_event_t *event)
 {
@@ -115,7 +118,7 @@ static void slider_cb(lv_event_t *event)
     }else if(code==LV_EVENT_RELEASED){
         s_dragging=false;
         case_lighting_snapshot_t light={0};
-        if(!*ready(&light)&&light.pwm&&light.session==s_drag_session)apply(percent);
+        if(!*ready(&light)&&light.pwm&&light.session==s_drag_session)apply(percent,false);
         else refresh(NULL);
     }
 }

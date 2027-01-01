@@ -136,6 +136,24 @@ static void run(void)
  lv_obj_send_event(s_switch,LV_EVENT_VALUE_CHANGED,NULL);
  assert(sends==before+1&&sent_percent==35);
  ui_case_lighting_close();
+ /* A second client turns the light on between the last refresh and the tap. */
+ prepare(true);ui_case_lighting_show();
+ before=sends;
+ assert(!lv_obj_has_state(s_switch,LV_STATE_CHECKED));
+ case_lighting_status_json(confirmed45,strlen(confirmed45),generation);
+ lv_obj_add_state(s_switch,LV_STATE_CHECKED);
+ lv_obj_send_event(s_switch,LV_EVENT_VALUE_CHANGED,NULL);
+ assert(sends==before && lv_slider_get_value(s_slider)==45);
+ assert(!strcmp(lv_label_get_text(s_value),"Brightness: 45%"));
+ /* A real off/on cycle should now restore the externally selected level. */
+ lv_obj_remove_state(s_switch,LV_STATE_CHECKED);
+ lv_obj_send_event(s_switch,LV_EVENT_VALUE_CHANGED,NULL);
+ assert(sends==before+1 && sent_percent==0);
+ case_lighting_status_json(old,strlen(old),generation);refresh(NULL);
+ lv_obj_add_state(s_switch,LV_STATE_CHECKED);
+ lv_obj_send_event(s_switch,LV_EVENT_VALUE_CHANGED,NULL);
+ assert(sends==before+2 && sent_percent==45);
+ ui_case_lighting_close();
  prepare(false);ui_case_lighting_show();
  before=sends;lv_obj_add_state(s_switch,LV_STATE_CHECKED);
  lv_obj_send_event(s_switch,LV_EVENT_VALUE_CHANGED,NULL);

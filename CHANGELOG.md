@@ -1,5 +1,15 @@
 # Changelog
 
+## Nightly - 2027-01-01
+
+- Keep Pause, Resume, Home and Object controls in sync with the live print. Disable Home and Pause immediately after sending an accepted command.
+- Block homing during a print or pause and manual jogging or extrusion while printing. Keep live Z-offset adjustment available.
+- Show missing readings clearly in Toolhead, Tune and Filament Recovery. Block filament moves when nozzle readings are invalid.
+- Respect changes made by other clients: refresh stale sensor toggles, preserve live case-light brightness and dismiss completed hotend confirmations.
+- Disable Cancel Object after the selected object disappears or is already canceled. Use Back to select another object.
+
+Development prerelease for testing. Physical tablet and live-printer validation are pending.
+
 ## [7.4.0] - 2026-12-22
 
 - Improve printer switching, connection recovery, Files refresh errors and preview handling.

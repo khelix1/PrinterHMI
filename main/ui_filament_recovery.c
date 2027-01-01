@@ -4,6 +4,7 @@
 #include "ui_widgets.h"
 #include "ui_theme.h"
 #include "ui_value_update.h"
+#include "ui_temperature_reading.h"
 #include "ui_form_dialog.h"
 #include "moonraker.h"
 #include "moonraker_config_controller.h"
@@ -75,7 +76,9 @@ static bool action_allowed(size_t index, const moonraker_state_t *state,
     if (!strchr(state->homed_axes, 'x') || !strchr(state->homed_axes, 'y') ||
         !strchr(state->homed_axes, 'z')) return false;
     if (index == 4) return sensors->discovered && sensors_allow_resume(sensors);
-    return state->nozzle_target >= 170 && state->nozzle_temp >= 170 &&
+    return ui_temperature_current_valid(state->nozzle_temp) &&
+           ui_temperature_target_valid(state->nozzle_target) &&
+           state->nozzle_target >= 170 && state->nozzle_temp >= 170 &&
            state->nozzle_temp >= state->nozzle_target - 5;
 }
 
@@ -128,9 +131,11 @@ static void refresh(lv_timer_t *timer)
         snprintf(text, sizeof(text), "%s. Close and reopen recovery.",
             tool_changed ? "Active extruder changed" : "Active extruder unavailable");
     } else {
-        snprintf(text, sizeof(text), "%s | %s: %.0f / %.0f C",
-            paused ? "Print paused" : "Print is no longer paused", recovery_tool,
-            state.nozzle_temp, state.nozzle_target);
+        char temperatures[24];
+        ui_format_temperature_pair(temperatures, sizeof(temperatures),
+                                   state.nozzle_temp, state.nozzle_target);
+        snprintf(text, sizeof(text), "%s | %s: %s",
+            paused ? "Print paused" : "Print is no longer paused", recovery_tool, temperatures);
     }
     ui_value_set_text(status_label, text);
     ui_value_set_color(status_label,!refresh_timer || endpoint_generation!=moonraker_config_generation() || !state.moonraker_ok || !state.live_data_ok ? UI_WARN : UI_TEXT_BRIGHT,0);

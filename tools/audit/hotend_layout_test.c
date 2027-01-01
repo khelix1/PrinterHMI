@@ -59,6 +59,24 @@ for(int size=0;size<3;size++)for(int theme=0;theme<5;theme++)for(int density=0;d
   ui_printer_popups_show_hotends(send,&fixture);
  }
  lv_refr_now(d);invalidations=0;for(int repeat=0;repeat<100;repeat++)refresh_hotend_list(NULL);if(invalidations){fprintf(stderr,"invalidations=%u size=%d theme=%d density=%d large=%d\n",invalidations,size,theme,density,large);}assert(!invalidations);
+ /* Another client activates the selected tool before we tap Confirm. */
+ unsigned external_before=sends;
+ click(s_hotend_activate_buttons[1]);
+ assert(s_hotend_activate_popup&&!s_hotend_pending);
+ fixture.hotends[0].active=false;
+ fixture.hotends[1].active=true;
+ fixture.live_data_ok=false;
+ refresh_hotend_list(s_hotend_refresh_timer);
+ assert(s_hotend_activate_popup&&lv_obj_has_state(s_hotend_confirm_button,LV_STATE_DISABLED));
+ fixture.live_data_ok=true;
+ refresh_hotend_list(s_hotend_refresh_timer);
+ assert(!s_hotend_activate_popup&&!s_hotend_confirm_button&&!s_hotend_confirm_status);
+ assert(sends==external_before&&s_hotend_list_popup&&s_hotend_refresh_timer);
+ assert(strstr(lv_label_get_text(s_hotend_name_labels[1]),"Active"));
+ assert(lv_obj_has_state(s_hotend_activate_buttons[1],LV_STATE_DISABLED));
+ fixture.hotends[0].active=true;
+ fixture.hotends[1].active=false;
+ refresh_hotend_list(NULL);
  unsigned before=sends;click(s_hotend_activate_buttons[0]);assert(!s_hotend_activate_popup&&sends==before);click(s_hotend_activate_buttons[1]);assert(s_hotend_activate_popup);layout(s_hotend_activate_popup);if(!size&&density==1&&large)snapshot(theme,"activation");click(lv_obj_get_child(lv_obj_get_child(s_hotend_activate_popup,-1),0));assert(!s_hotend_activate_popup&&sends==before);click(s_hotend_activate_buttons[1]);click(s_hotend_confirm_button);assert(sends==before+1&&!strcmp(sent,"ACTIVATE_EXTRUDER EXTRUDER=extruder_long_name_0001"));
  strcpy(fixture.printer_state,"printing");refresh_hotend_list(NULL);assert(lv_obj_has_state(s_hotend_activate_buttons[1],LV_STATE_DISABLED));click(s_hotend_activate_buttons[1]);assert(!s_hotend_activate_popup);strcpy(fixture.printer_state,"paused");refresh_hotend_list(NULL);click(s_hotend_activate_buttons[1]);assert(!s_hotend_activate_popup);strcpy(fixture.printer_state,"standby");refresh_hotend_list(NULL);click(s_hotend_activate_buttons[1]);strcpy(fixture.printer_state,"printing");confirm_hotend_activate_cb(NULL);assert(sends==before+1&&s_hotend_activate_popup);close_hotend_activate_cb(NULL);strcpy(fixture.printer_state,"standby");refresh_hotend_list(NULL);
  strcpy(fixture.printer_state,"shutdown");click(s_hotend_temp_buttons[1]);

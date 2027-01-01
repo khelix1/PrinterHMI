@@ -409,12 +409,16 @@ static void refresh_factor_slider(
             timed_out = ready;
         } else if (s_factor_owner[kind] == s_tuning_generation) displayed = *pending_factor;
     }
-    if (!lv_obj_has_state(slider, LV_STATE_PRESSED)) {
+    if (!ready) {
+        ui_value_set_text(value_label, "--%");
+    } else if (!lv_obj_has_state(slider, LV_STATE_PRESSED)) {
         if (lv_slider_get_value(slider) != displayed) lv_slider_set_value(slider, displayed, LV_ANIM_OFF);
-        set_factor_value_text(value_label, displayed);
+        if (reported_valid || *pending_factor >= 0) set_factor_value_text(value_label, displayed);
+        else ui_value_set_text(value_label, "--%");
     }
     /* Notifications run last: their callbacks may retire the page. */
-    if (timed_out) ui_toast_show(UI_STATUS_WARNING, "PRINT TUNING", "Update unconfirmed. Live value restored; check printer before retrying.");
+    if (timed_out) ui_toast_show(UI_STATUS_WARNING, "PRINT TUNING",
+        "Update unconfirmed. Check printer before retrying.");
 }
 
 
@@ -467,8 +471,15 @@ static void studio_motion_refresh(void)
 {
     if(!s_studio_position)return;
     moonraker_state_t state;moonraker_state_snapshot(&state);
+    bool current = s_tuning_generation == moonraker_config_generation();
+    if (s_studio_tune_button) {
+        if (current && !printer_connection_reason(&state)[0])
+            lv_obj_remove_state(s_studio_tune_button, LV_STATE_DISABLED);
+        else
+            lv_obj_add_state(s_studio_tune_button, LV_STATE_DISABLED);
+    }
     char text[128];
-    if(state.moonraker_ok && state.live_data_ok && state.toolhead_position_valid &&
+    if(current && state.moonraker_ok && state.live_data_ok && state.toolhead_position_valid &&
        isfinite(state.toolhead_x) && isfinite(state.toolhead_y) && isfinite(state.toolhead_z))snprintf(text,sizeof(text),"X %.1f    Y %.1f    Z %.2f",state.toolhead_x,state.toolhead_y,state.toolhead_z);
     else snprintf(text,sizeof(text),"X --    Y --    Z --");
     ui_value_set_text(s_studio_position,text);

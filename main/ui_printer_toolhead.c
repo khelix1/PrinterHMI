@@ -34,6 +34,11 @@ static double s_extrusion_step = 10.0;
 
 static lv_obj_t *s_tab_panels[3], *s_tab_buttons[3];
 
+typedef enum { TOOLHEAD_HOME, TOOLHEAD_MANUAL, TOOLHEAD_OFFSET } toolhead_action_t;
+static lv_obj_t *s_home_button;
+static lv_obj_t *s_manual_buttons[8]; /* Six jog directions, Extrude and Retract. */
+static lv_obj_t *s_offset_buttons[11];
+
 static lv_obj_t *s_position_label = NULL;
 static lv_obj_t *s_homed_label = NULL;
 static lv_obj_t *s_offset_label = NULL;
@@ -61,6 +66,9 @@ static void toolhead_deleted(lv_event_t *event)
     ++s_toolhead_epoch;
     if (s_refresh_timer) lv_timer_delete(s_refresh_timer);
     s_refresh_timer = NULL;
+    s_home_button = NULL;
+    memset(s_manual_buttons, 0, sizeof(s_manual_buttons));
+    memset(s_offset_buttons, 0, sizeof(s_offset_buttons));
     s_position_label = s_homed_label = s_offset_label = NULL;
     s_z_step001_btn = s_z_step005_btn = s_z_step010_btn = s_z_step100_btn = NULL;
     s_z_step050_btn = s_z_step500_btn = s_z_step1000_btn = s_z_step2500_btn = NULL;
@@ -81,7 +89,23 @@ void ui_printer_toolhead_close(void)
     if (s_toolhead_popup) lv_obj_delete(s_toolhead_popup);
 }
 
-static void toolhead_send(const char *command)
+static bool toolhead_allowed(const moonraker_state_t *state, toolhead_action_t action)
+{
+    if (printer_connection_reason(state)[0]) return false;
+    if (action == TOOLHEAD_HOME) return !printer_idle_reason(state)[0];
+    return action == TOOLHEAD_OFFSET || strcmp(state->printer_state, "printing") != 0;
+}
+
+static void toolhead_enable(lv_obj_t *button, bool enabled)
+{
+    if (!button || lv_obj_has_state(button, LV_STATE_DISABLED) == !enabled) return;
+    if (enabled) lv_obj_remove_state(button, LV_STATE_DISABLED);
+    else lv_obj_add_state(button, LV_STATE_DISABLED);
+}
+
+static void refresh_live_labels(void);
+
+static void toolhead_send(const char *command, toolhead_action_t action)
 {
     if (!s_toolhead_popup || !s_refresh_timer || s_toolhead_dispatching) return;
     if (s_toolhead_owner != moonraker_config_generation()) {
@@ -90,17 +114,14 @@ static void toolhead_send(const char *command)
     }
     moonraker_state_t state;
     moonraker_state_snapshot(&state);
-    if (state.print_job_revision != s_toolhead_job) {
+    if (s_toolhead_owner != moonraker_config_generation() || state.print_job_revision != s_toolhead_job) {
         ui_printer_toolhead_close();
         return;
     }
     if (s_toolhead_cooldown && s_toolhead_sent_owner == s_toolhead_owner &&
         s_toolhead_sent_job == s_toolhead_job && lv_tick_elaps(s_toolhead_sent_at) < 350) return;
-    const char *error = printer_connection_reason(&state);
-    if (error[0]) {
-        snprintf(s_toolhead_feedback, sizeof(s_toolhead_feedback), "Offline");
-        s_toolhead_feedback_at = lv_tick_get();
-        ui_value_set_text(s_homed_label, "Offline");
+    if (!toolhead_allowed(&state, action)) {
+        refresh_live_labels();
         return;
     }
     lv_obj_t *popup = s_toolhead_popup;
@@ -319,7 +340,7 @@ static void refresh_live_labels(void)
     }
     moonraker_state_t state;
     moonraker_state_snapshot(&state);
-    if (state.print_job_revision != s_toolhead_job) {
+    if (s_toolhead_owner != moonraker_config_generation() || state.print_job_revision != s_toolhead_job) {
         ui_printer_toolhead_close();
         return;
     }
@@ -327,6 +348,22 @@ static void refresh_live_labels(void)
     if (!s_refresh_timer) {
         ui_value_set_text(s_position_label, "Live refresh unavailable. Reopen Toolhead.");
         ui_value_set_text(s_homed_label, "Homed: --");
+        ui_value_set_text(s_offset_label, "-- mm");
+        return;
+    }
+
+    bool manual = toolhead_allowed(&state, TOOLHEAD_MANUAL);
+    bool online = toolhead_allowed(&state, TOOLHEAD_OFFSET);
+    toolhead_enable(s_home_button, toolhead_allowed(&state, TOOLHEAD_HOME));
+    for (unsigned i = 0; i < sizeof(s_manual_buttons) / sizeof(s_manual_buttons[0]); ++i)
+        toolhead_enable(s_manual_buttons[i], manual);
+    for (unsigned i = 0; i < sizeof(s_offset_buttons) / sizeof(s_offset_buttons[0]); ++i)
+        toolhead_enable(s_offset_buttons[i], online);
+
+    if (!online) {
+        s_toolhead_feedback[0] = 0;
+        ui_value_set_text(s_position_label, ui_text("X --.-- | Y --.-- | Z --.--- mm"));
+        ui_value_set_text(s_homed_label, "Offline");
         ui_value_set_text(s_offset_label, "-- mm");
         return;
     }
@@ -415,7 +452,7 @@ static void jog_cb(lv_event_t *event)
     char command[160];
     if (ui_printer_toolhead_format_jog_command(
             axis, step, command, sizeof(command))) {
-        toolhead_send(command);
+        toolhead_send(command, !strcmp(axis, "HOME") ? TOOLHEAD_HOME : TOOLHEAD_MANUAL);
     }
 }
 
@@ -438,7 +475,7 @@ static void extrude_cb(lv_event_t *event)
 
     if (format_extrusion_distance(
             direction, s_extrusion_step, command, sizeof(command))) {
-        toolhead_send(command);
+        toolhead_send(command, TOOLHEAD_MANUAL);
     }
 }
 
@@ -451,7 +488,7 @@ static void z_offset_cb(lv_event_t *event)
 
     if (ui_printer_toolhead_format_z_offset_command(
             adjustment, command, sizeof(command))) {
-        toolhead_send(command);
+        toolhead_send(command, TOOLHEAD_OFFSET);
     }
 }
 
@@ -516,11 +553,11 @@ void ui_printer_toolhead_show(lv_obj_t **step1_btn,
 
     toolhead_caption(xy, "XY jog");
     lv_obj_t *jog = toolhead_grid(xy, toolhead_three);
-    toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_UP " Y+", jog_cb, "Y+", 1, 0);
-    toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_LEFT " X-", jog_cb, "X-", 0, 1);
-    toolhead_button(jog, UI_BUTTON_SUCCESS, "Home", jog_cb, "HOME", 1, 1);
-    toolhead_button(jog, UI_BUTTON_OUTLINED, "X+ " LV_SYMBOL_RIGHT, jog_cb, "X+", 2, 1);
-    toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_DOWN " Y-", jog_cb, "Y-", 1, 2);
+    s_manual_buttons[0] = toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_UP " Y+", jog_cb, "Y+", 1, 0);
+    s_manual_buttons[1] = toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_LEFT " X-", jog_cb, "X-", 0, 1);
+    s_home_button = toolhead_button(jog, UI_BUTTON_SUCCESS, "Home", jog_cb, "HOME", 1, 1);
+    s_manual_buttons[2] = toolhead_button(jog, UI_BUTTON_OUTLINED, "X+ " LV_SYMBOL_RIGHT, jog_cb, "X+", 2, 1);
+    s_manual_buttons[3] = toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_DOWN " Y-", jog_cb, "Y-", 1, 2);
     toolhead_caption(xy, "XY step (mm)");
     lv_obj_t *steps = toolhead_grid(xy, toolhead_three);
     if (step1_btn) *step1_btn = toolhead_button(steps, UI_BUTTON_OUTLINED, "1 mm", xy_step_cb, "1", 0, 0);
@@ -528,8 +565,8 @@ void ui_printer_toolhead_show(lv_obj_t **step1_btn,
     if (step50_btn) *step50_btn = toolhead_button(steps, UI_BUTTON_OUTLINED, "50 mm", xy_step_cb, "50", 2, 0);
     toolhead_caption(z, "Z jog");
     jog = toolhead_grid(z, toolhead_two);
-    toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_UP " Z+", jog_cb, "Z+", 0, 0);
-    toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_DOWN " Z-", jog_cb, "Z-", 1, 0);
+    s_manual_buttons[4] = toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_UP " Z+", jog_cb, "Z+", 0, 0);
+    s_manual_buttons[5] = toolhead_button(jog, UI_BUTTON_OUTLINED, LV_SYMBOL_DOWN " Z-", jog_cb, "Z-", 1, 0);
     toolhead_caption(z, "Z step (mm)");
     steps = toolhead_grid(z, toolhead_four);
     s_z_step001_btn = toolhead_button(steps, UI_BUTTON_OUTLINED, "0.01", z_step_cb, "0.01", 0, 0);
@@ -550,8 +587,8 @@ void ui_printer_toolhead_show(lv_obj_t **step1_btn,
             s_extrusion_values[i], extrusion_step_cb, s_extrusion_values[i], i, 0);
     toolhead_caption(filament_panel, "Extrusion direction");
     lv_obj_t *filament = toolhead_grid(filament_panel, toolhead_two);
-    toolhead_button(filament, UI_BUTTON_OUTLINED, "Extrude", extrude_cb, "EXTRUDE", 0, 0);
-    toolhead_button(filament, UI_BUTTON_OUTLINED, "Retract", extrude_cb, "RETRACT", 1, 0);
+    s_manual_buttons[6] = toolhead_button(filament, UI_BUTTON_OUTLINED, "Extrude", extrude_cb, "EXTRUDE", 0, 0);
+    s_manual_buttons[7] = toolhead_button(filament, UI_BUTTON_OUTLINED, "Retract", extrude_cb, "RETRACT", 1, 0);
 
     lv_obj_t *offset_panel = toolhead_section(body);
     s_tab_panels[2] = offset_panel;
@@ -563,11 +600,11 @@ void ui_printer_toolhead_show(lv_obj_t **step1_btn,
     static const char *negative[] = {"-0.005", "-0.01", "-0.025", "-0.05", "-0.10"};
     static const char *positive[] = {"+0.005", "+0.01", "+0.025", "+0.05", "+0.10"};
     for (unsigned i = 0; i < 5; ++i) {
-        toolhead_button(offset, UI_BUTTON_OUTLINED, negative[i], z_offset_cb, negative[i], i, 0);
-        toolhead_button(offset, UI_BUTTON_OUTLINED, positive[i], z_offset_cb, positive[i], i, 1);
+        s_offset_buttons[i] = toolhead_button(offset, UI_BUTTON_OUTLINED, negative[i], z_offset_cb, negative[i], i, 0);
+        s_offset_buttons[i + 5] = toolhead_button(offset, UI_BUTTON_OUTLINED, positive[i], z_offset_cb, positive[i], i, 1);
     }
     offset = toolhead_grid(offset_panel, toolhead_one);
-    toolhead_button(offset, UI_BUTTON_SECONDARY, "Reset offset", z_offset_cb, "RESET", 0, 0);
+    s_offset_buttons[10] = toolhead_button(offset, UI_BUTTON_SECONDARY, "Reset offset", z_offset_cb, "RESET", 0, 0);
 
     apply_selected(s_tab_buttons[0], true);
     refresh_step_highlights();

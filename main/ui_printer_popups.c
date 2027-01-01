@@ -27,6 +27,7 @@ static lv_obj_t *s_cancel_status, *s_cancel_action;
 static lv_obj_t *s_object_confirm_action;
 static lv_timer_t *s_print_review_timer;
 static bool s_cancel_blocked, s_object_blocked;
+static bool s_object_review_stale;
 static ui_printer_popups_send_gcode_cb_t s_cancel_send;
 static uint32_t s_cancel_owner, s_cancel_epoch, s_cancel_job;
 static bool s_cancel_dispatching, s_cancel_pending;
@@ -171,6 +172,8 @@ static void print_review_tick(lv_timer_t *timer)
     }
     if (s_object_confirm_popup && !s_object_dispatching) {
         const char *reason = print_review_reason(&state, s_object_owner, s_object_job);
+        if (!reason[0] && s_object_review_stale)
+            reason = "Object unavailable or already canceled. Go Back to select another object.";
         if (!reason[0]) reason = object_request_reason();
         if (!reason[0] && !s_control_send && !s_object_send) reason = "Cancel Object unavailable. Close and reopen the list.";
         set_review_availability(s_object_confirm_action, s_object_status, &s_object_blocked, reason);
@@ -280,6 +283,7 @@ static void object_confirm_deleted(lv_event_t *event)
     if (lv_event_get_target(event) == s_object_confirm_popup) {
         s_object_confirm_popup = s_object_status = s_object_confirm_action = NULL;
         s_object_blocked = false;
+        s_object_review_stale = false;
         print_review_closed();
         ++s_object_epoch;
         s_confirm_object[0] = 0;
@@ -356,11 +360,12 @@ static void confirm_cancel_object_cb(lv_event_t *event)
         if (live->available && !live->objects[i].excluded &&
             !strcmp(live->objects[i].name,s_confirm_object)) valid = true;
     heap_caps_free(live);
+    /* A missing or excluded target requires a new review, even if its name returns. */
+    if (!valid) s_object_review_stale = true;
     /* A fresh object list alone does not establish that the printer is
      * still online and executing the reviewed print. */
     print_review_tick(NULL);
     if (s_object_blocked) return;
-    if (!valid) { object_feedback("Object unavailable or already canceled. Back out and refresh the list.");return; }
     if (!s_control_send && !s_object_send) { object_feedback("Cancel Object unavailable. Close and reopen the list.");return; }
     char name[sizeof(s_confirm_object)], command[sizeof(s_confirm_object)+32];
     snprintf(name,sizeof(name),"%s",s_confirm_object);
@@ -1607,9 +1612,14 @@ static void refresh_hotend_list(lv_timer_t *timer)
     }
     if (s_hotend_confirm_button) {
         const moonraker_hotend_t *hotend = hotend_row(s_hotend_activate_index);
-        if (live && hotend && !hotend->active && !activation_locked &&
-            !s_hotend_pending && !s_hotend_dispatching && hotend_name_safe(hotend->object_name) &&
-            !strcmp(hotend->object_name, s_hotend_confirm_name))
+        bool selected = live && hotend && !strcmp(hotend->object_name, s_hotend_confirm_name);
+        /* Another client can complete the selection before local confirmation. */
+        if (selected && hotend->active) {
+            close_hotend_activate_cb(NULL);
+            return;
+        }
+        if (selected && !activation_locked && !s_hotend_pending && !s_hotend_dispatching &&
+            hotend_name_safe(hotend->object_name))
             lv_obj_remove_state(s_hotend_confirm_button, LV_STATE_DISABLED);
         else lv_obj_add_state(s_hotend_confirm_button, LV_STATE_DISABLED);
     }
@@ -2083,16 +2093,19 @@ static void filament_toggle_event_cb(lv_event_t *event)
     size_t index = (size_t)(uintptr_t)lv_event_get_user_data(event);
     if (index >= s_filament_row_count ||
         lv_event_get_target(event) != s_filament_toggle_buttons[index]) return;
+    /* Refresh replaces the row snapshot. Keep the action shown at tap time. */
+    const moonraker_filament_sensor_t *shown = filament_row_sensor(index);
+    bool actionable = shown && !lv_obj_has_state(s_filament_toggle_buttons[index], LV_STATE_DISABLED);
+    bool enable = shown && !shown->enabled;
     refresh_filament_list(NULL);
-    if (s_filament_owner != moonraker_config_generation() ||
+    if (!actionable || s_filament_owner != moonraker_config_generation() ||
         lv_obj_has_state(s_filament_toggle_buttons[index], LV_STATE_DISABLED)) return;
     const moonraker_filament_sensor_t *sensor = filament_row_sensor(index);
-    if (!sensor) return;
+    if (!sensor || sensor->enabled == enable) return;
     char name[MOONRAKER_FILAMENT_SENSOR_NAME_MAX];
     snprintf(name, sizeof(name), "%s", sensor->object_name);
     const char *sensor_name = filament_sensor_display_name(name);
     if (!filament_sensor_command_name_is_safe(sensor_name)) return;
-    bool enable = !sensor->enabled;
     char command[MOONRAKER_FILAMENT_SENSOR_NAME_MAX + 48];
     int written = snprintf(command, sizeof(command),
         "SET_FILAMENT_SENSOR SENSOR=%s ENABLE=%u", sensor_name, enable ? 1U : 0U);

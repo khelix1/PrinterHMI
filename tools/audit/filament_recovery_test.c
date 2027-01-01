@@ -30,6 +30,7 @@ void moonraker_state_snapshot(moonraker_state_t *s){
  if(change_at_final_check && ++snapshot_count==3){
   if(change_at_final_check==1)strcpy(fixture.homed_axes,"xy");
   else if(change_at_final_check==2)fixture.nozzle_temp=120;
+  else if(change_at_final_check==4)fixture.nozzle_temp=1000;
  }
  *s=fixture;
 }
@@ -104,6 +105,21 @@ static void lifetime_checks(void){
 }
 static void recovery_interlocks(void){
  fixture_reset();ui_filament_recovery_show(send);
+ fixture.nozzle_temp=-999;
+ refresh(NULL);
+ assert(strstr(lv_label_get_text(status_label),"--/205.0°"));
+ fixture.nozzle_temp=205;fixture.nozzle_target=-999;
+ refresh(NULL);
+ assert(strstr(lv_label_get_text(status_label),"205.0/--°"));
+ fixture.nozzle_target=205;fixture.nozzle_temp=1000;
+ for(unsigned i=1;i<=3;i++){enabled(i,false);click(buttons[i]);}
+ assert(!send_count);
+ fixture.nozzle_temp=200;
+ for(unsigned i=1;i<=3;i++)enabled(i,true);
+ assert(strstr(lv_label_get_text(status_label),"200.0/205.0°"));
+ ui_filament_recovery_close();
+
+ fixture_reset();ui_filament_recovery_show(send);
  strcpy(fixture.active_hotend,"extruder1");fixture.nozzle_target=215;
  click(buttons[0]);assert(!send_count&&strstr(lv_label_get_text(status_label),"Active extruder changed"));
  for(unsigned i=0;i<5;i++)enabled(i,false);
@@ -111,7 +127,7 @@ static void recovery_interlocks(void){
  assert(selected_temperature==215&&strstr(lv_label_get_text(status_label),"extruder1"));
  ui_filament_recovery_close();
 
- for(int condition=1;condition<=3;condition++){
+ for(int condition=1;condition<=4;condition++){
   fixture_reset();ui_filament_recovery_show(send);change_at_final_check=condition;
   click(buttons[condition==3?4:2]);assert(!send_count&&snapshot_count>=3);ui_filament_recovery_close();
  }

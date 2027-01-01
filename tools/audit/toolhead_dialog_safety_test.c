@@ -33,7 +33,7 @@ static bool send_checked(const char *command)
 {
     ++sends;snprintf(sent,sizeof(sent),"%s",command);
     int mode=during_send;during_send=0;
-    if(mode==1) toolhead_send("G28");
+    if(mode==1) toolhead_send("G28", TOOLHEAD_HOME);
     if(mode==2) ui_printer_popups_close_all();
     if(mode==3) {++generation;ui_printer_popups_close_all();}
     if(mode==4) confirm_hotend_activate_cb(NULL);
@@ -100,6 +100,65 @@ static lv_obj_t *find_label(lv_obj_t *object, const char *text)
  if(lv_obj_check_type(object,&lv_label_class)&&!strcmp(lv_label_get_text(object),text))return object;
  for(unsigned i=0;i<lv_obj_get_child_count(object);i++){lv_obj_t *label=find_label(lv_obj_get_child(object,i),text);if(label)return label;}
  return NULL;
+}
+static void job_guard_checks(lv_display_t *display)
+{
+    reset();
+    motion_open();
+    lv_obj_t *home = lv_obj_get_parent(find_label(s_toolhead_popup, "Home"));
+    lv_obj_t *jog = lv_obj_get_parent(find_label(s_toolhead_popup, "X+ " LV_SYMBOL_RIGHT));
+    lv_obj_t *extrude = lv_obj_get_parent(find_label(s_toolhead_popup, "Extrude"));
+    lv_obj_t *retract = lv_obj_get_parent(find_label(s_toolhead_popup, "Retract"));
+    lv_obj_t *adjust = lv_obj_get_parent(find_label(s_toolhead_popup, "+0.01"));
+    unsigned before = sends;
+    strcpy(fixture.printer_state, "paused");
+    click(home);
+    assert(sends == before);
+    refresh_live_labels();
+    assert(lv_obj_has_state(home, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(extrude, LV_STATE_DISABLED));
+    click(s_tab_buttons[1]);
+    click(extrude);
+    assert(sends == before + 1);
+    lv_tick_inc(350);
+    /* Resume between the last refresh and the next tap. */
+    strcpy(fixture.printer_state, "printing");
+    click(retract);
+    click(extrude);
+    click(s_tab_buttons[0]);
+    click(home);
+    click(jog);
+    assert(sends == before + 1);
+    refresh_live_labels();
+    assert(lv_obj_has_state(jog, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(extrude, LV_STATE_DISABLED));
+    assert(lv_obj_has_state(retract, LV_STATE_DISABLED));
+    click(s_tab_buttons[2]);
+    click(adjust);
+    assert(sends == before + 2 && !strcmp(sent, "SET_GCODE_OFFSET Z_ADJUST=+0.010 MOVE=1"));
+    fixture.toolhead_position_valid = true;
+    strcpy(fixture.homed_axes, "xyz");
+    fixture.z_offset = 0.25;
+    fixture.live_data_ok = false;
+    refresh_live_labels();
+    assert(!strcmp(lv_label_get_text(s_position_label), "X --.-- | Y --.-- | Z --.--- mm"));
+    assert(!strcmp(lv_label_get_text(s_homed_label), "Offline"));
+    assert(lv_obj_has_state(adjust, LV_STATE_DISABLED));
+    assert(!strcmp(lv_label_get_text(s_offset_label), "-- mm"));
+    settle_quiet(display);
+    fixture.live_data_ok = true;
+    strcpy(fixture.printer_state, "standby");
+    refresh_live_labels();
+    assert(!strcmp(lv_label_get_text(s_homed_label), "Homed: XYZ"));
+    assert(!strcmp(lv_label_get_text(s_offset_label), "+0.250 mm"));
+    assert(!lv_obj_has_state(adjust, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(home, LV_STATE_DISABLED));
+    assert(!lv_obj_has_state(jog, LV_STATE_DISABLED));
+    click(s_tab_buttons[0]);
+    lv_tick_inc(350);
+    click(home);
+    assert(sends == before + 3 && !strcmp(sent, "G28"));
+    ui_printer_toolhead_close();
 }
 static void inside(lv_obj_t *child,lv_obj_t *parent)
 {
@@ -229,27 +288,29 @@ int main(void)
     lv_display_set_color_format(d,LV_COLOR_FORMAT_RGB565);lv_display_set_buffers(d,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(d,flush);lv_display_add_event_cb(d,invalidated,LV_EVENT_INVALIDATE_AREA,NULL);
     for(int theme=0;theme<5;theme++)for(int density=0;density<3;density++)for(int large=0;large<2;large++){
         ui_theme_set_active(theme);ui_theme_set_density(density);ui_theme_set_accessibility((ui_accessibility_t){.large_text=large});reset();unsigned baseline=timers();
+        job_guard_checks(d);
+        reset();
         unsigned rejected_before=sends;
         reject_toolhead_timer=true;motion_open();reject_toolhead_timer=false;
         assert(!s_refresh_timer&&strstr(lv_label_get_text(s_position_label),"Reopen Toolhead"));
         assert(lv_obj_has_state(steps[0],LV_STATE_DISABLED));
-        toolhead_send("G28");assert(sends==rejected_before);
+        toolhead_send("G28", TOOLHEAD_HOME);assert(sends==rejected_before);
         ui_printer_toolhead_close();assert(timers()==baseline);
         motion_open();lv_obj_t *popup=s_toolhead_popup;lv_timer_t*timer=s_refresh_timer;
         motion_open();assert(s_toolhead_popup==popup&&s_refresh_timer==timer);quiet_refresh_checks(d);
-        unsigned before=sends;during_send=1;toolhead_send("G28");assert(sends==before+1);
-        toolhead_send("G28");assert(sends==before+1);lv_tick_inc(350);toolhead_send("G28");assert(sends==before+2);
-        lv_tick_inc(350);accept=false;toolhead_send("G28");assert(sends==before+3);accept=true;toolhead_send("G28");assert(sends==before+4);
-        lv_tick_inc(350);fixture.moonraker_ok=false;toolhead_send("G28");assert(sends==before+4);fixture.moonraker_ok=true;
-        ++generation;toolhead_send("G28");assert(sends==before+4&&!s_toolhead_popup&&!s_refresh_timer&&!steps[0]&&!s_xy_step);
+        unsigned before=sends;during_send=1;toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+1);
+        toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+1);lv_tick_inc(350);toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+2);
+        lv_tick_inc(350);accept=false;toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+3);accept=true;toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+4);
+        lv_tick_inc(350);fixture.moonraker_ok=false;toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+4);fixture.moonraker_ok=true;
+        ++generation;toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+4&&!s_toolhead_popup&&!s_refresh_timer&&!steps[0]&&!s_xy_step);
         motion_open();++generation;refresh_timer_cb(NULL);assert(!s_toolhead_popup&&timers()==baseline);
         motion_open();lv_obj_delete(s_toolhead_popup);assert(!s_toolhead_popup&&!s_refresh_timer&&!s_send_gcode&&!s_xy_step1_btn&&timers()==baseline);
-        motion_open();during_send=2;toolhead_send("G28");assert(!s_toolhead_popup&&!s_toolhead_dispatching&&timers()==baseline);
-        motion_open();before=sends;toolhead_send("G28");assert(sends==before);lv_tick_inc(350);during_send=3;toolhead_send("G28");assert(!s_toolhead_popup&&!s_toolhead_dispatching&&timers()==baseline);
-        reset();motion_open();before=sends;toolhead_send("G28");assert(sends==before+1);
-        fixture.print_job_revision++;toolhead_send("G28");
+        motion_open();during_send=2;toolhead_send("G28", TOOLHEAD_HOME);assert(!s_toolhead_popup&&!s_toolhead_dispatching&&timers()==baseline);
+        motion_open();before=sends;toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before);lv_tick_inc(350);during_send=3;toolhead_send("G28", TOOLHEAD_HOME);assert(!s_toolhead_popup&&!s_toolhead_dispatching&&timers()==baseline);
+        reset();motion_open();before=sends;toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+1);
+        fixture.print_job_revision++;toolhead_send("G28", TOOLHEAD_HOME);
         assert(sends==before+1&&!s_toolhead_popup&&timers()==baseline);
-        motion_open();toolhead_send("G28");assert(sends==before+2);
+        motion_open();toolhead_send("G28", TOOLHEAD_HOME);assert(sends==before+2);
         ui_printer_toolhead_close();
         reset();hotend_open();before=sends;fixture.print_job_revision++;
         confirm_hotend_activate_cb(NULL);assert(sends==before&&!s_hotend_activate_popup);
